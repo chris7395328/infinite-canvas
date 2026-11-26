@@ -2749,7 +2749,7 @@ function InfiniteCanvasPage() {
             const runController = startGenerationRequest(nodeId, nodeId, nodeId);
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
-            const formalScriptVideo = mode === "video" && generationConfig.seedance.draft === false && Boolean(generationConfig.seedance.draftTaskId) && isSeedanceDraftScript(resolveModelScript(generationConfig, generationConfig.model));
+            const formalScriptVideo = mode === "video" && generationConfig.seedance.draft === false && Boolean(generationConfig.seedance.draftTaskId) && (isSeedanceDraftScript(resolveModelScript(generationConfig, generationConfig.model)) || resolveModelChannel(generationConfig, generationConfig.model).apiFormat === "tencent-vod");
             const generationContext = formalScriptVideo ? { prompt, referenceImages: [], referenceVideos: [], referenceAudios: [], textCount: 0, imageCount: 0, videoCount: 0, audioCount: 0 } : await hydrateNodeGenerationContext(
                 buildNodeGenerationContext(generationSource?.id || nodeId, nodesRef.current, connectionsRef.current, isGeneratedNodeCopy ? generationSource?.metadata?.composerContent || generationSource?.metadata?.prompt || prompt : editingTextNode ? t("canvas.projectPage.editTextPrompt", { source: sourceTextContent, prompt }) : prompt, geminiAudioCapabilities(generationConfig.model)?.kind === "tts"),
             );
@@ -3171,6 +3171,11 @@ function InfiniteCanvasPage() {
             if (!node || !draftTaskId) return;
             const selectedConfig = buildGenerationConfig(effectiveConfig, node, "video");
             const draftSeedance = selectedConfig.seedance;
+            if (resolveModelChannel(selectedConfig, selectedConfig.model).apiFormat === "tencent-vod") {
+                const resolution = ["720", "1080", "1440", "2160"].includes(node.metadata?.seedanceFormalResolution || "") ? node.metadata!.seedanceFormalResolution! : "1080";
+                void handleGenerateNode(nodeId, "video", node.metadata?.prompt || "", { vquality: resolution, seedance: { ...draftSeedance, draft: false, draftTaskId } });
+                return;
+            }
             if (isSeedanceSeriesScript(resolveModelScript(selectedConfig, selectedConfig.model))) {
                 if (preparingGenerationRef.current.has(nodeId) || runningNodeId === nodeId) return;
                 preparingGenerationRef.current.add(nodeId);

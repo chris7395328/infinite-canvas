@@ -1,5 +1,6 @@
 import { defaultConfig, resolveChannelSeedanceConfig, resolveModelChannel, resolveModelForCapability, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { isSeedance25AssetsScript, seedanceSeriesCapabilities } from "@/lib/script-video-profile";
+import { tencentVodCapabilities } from "@/lib/tencent-vod";
 import { imageFileExtension } from "@/lib/gpt-image";
 import i18n from "@/i18n";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
@@ -112,10 +113,11 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     const channel = resolveModelChannel(config, model);
     const seedance = resolveChannelSeedanceConfig(config, channel);
     const series = seedanceSeriesCapabilities(resolveModelScript(config, model), model);
-    const draft = channel.apiFormat === "tencent-vod" || series && (!series.v25 || (node?.metadata?.seedanceTaskType || seedance.taskType) === "edit") ? false : node?.metadata?.seedanceDraft ?? seedance.draft;
+    const vod = channel.apiFormat === "tencent-vod" ? tencentVodCapabilities(model) : undefined;
+    const draft = vod && !vod.draft || series && (!series.v25 || (node?.metadata?.seedanceTaskType || seedance.taskType) === "edit") ? false : node?.metadata?.seedanceDraft ?? seedance.draft;
     const taskType = node?.metadata?.seedanceTaskType || seedance.taskType;
     const seriesEdit = series?.v25 && taskType === "edit";
-    const vodAdaptive = seriesEdit || (channel.apiFormat === "tencent-vod" || isSeedance25AssetsScript(resolveModelScript(config, model))) && ["edit", "extend"].includes(taskType);
+    const vodAdaptive = seriesEdit || (vod?.pro || isSeedance25AssetsScript(resolveModelScript(config, model))) && ["edit", "extend"].includes(taskType);
     return {
         ...config,
         model,
@@ -129,7 +131,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         size: vodAdaptive ? "auto" : node?.metadata?.size || config.size || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: seriesEdit ? "0" : vodAdaptive && taskType === "edit" ? "-1" : node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
+        vquality: vod?.draft && draft ? "480" : node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
         videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,

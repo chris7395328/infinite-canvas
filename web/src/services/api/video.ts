@@ -110,7 +110,7 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
 async function createPluginVideoTask(config: AiConfig, model: string, script: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
     if (config.apiFormat !== "tencent-vod" && !config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
-    const assetsProfile = isSeedanceDraftScript(script);
+    const assetsProfile = config.apiFormat === "tencent-vod" || isSeedanceDraftScript(script);
     const formal = assetsProfile && config.seedance.draft === false && Boolean(config.seedance.draftTaskId);
     const seriesEdit = !formal && seedanceSeriesCapabilities(script, model)?.v25 && config.seedance.taskType === "edit";
     // Input length is independent of duration=0 (the edit marker) and of the previous output node.
@@ -134,7 +134,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
                 seconds: config.apiFormat === "tencent-vod" || assetsProfile ? Number(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds),
                 size: normalizeVideoSize(config.size, config.vquality),
                 resolution: normalizeVideoResolution(config.vquality),
-                ratio: isSeedanceSeriesScript(script) && inferVideoRatio(config.size) === "auto" ? "adaptive" : videoAspectRatio(config.size),
+                ratio: (config.apiFormat === "tencent-vod" || isSeedanceSeriesScript(script)) && inferVideoRatio(config.size) === "auto" ? "adaptive" : videoAspectRatio(config.size),
                 generateAudio: boolConfig(config.videoGenerateAudio, true),
                 watermark: boolConfig(config.videoWatermark, false),
                 mode: assetsProfile ? config.videoMode === "frames" ? "frames" : "reference" : resolveVideoMode(config.videoMode, refs.length),

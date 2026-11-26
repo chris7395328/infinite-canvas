@@ -4,7 +4,7 @@ import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
-import { defaultConfig, isVolcengineSeedance25, resolveChannelSeedanceConfig, resolveModelChannel, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, isVolcengineSeedance25, modelOptionName, resolveChannelSeedanceConfig, resolveModelChannel, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -48,7 +48,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
-    const canGenerateFormal = mode === "video" && node.metadata?.seedanceDraft !== false && Boolean(node.metadata?.seedanceDraftTaskId) && isVolcengineSeedance25(config);
+    const canGenerateFormal = mode === "video" && node.metadata?.seedanceDraft !== false && Boolean(node.metadata?.seedanceDraftTaskId) && (isVolcengineSeedance25(config) || resolveModelChannel(config, config.model).apiFormat === "tencent-vod" && modelOptionName(config.model) === "1.5-pro");
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
 

@@ -116,7 +116,7 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
                     {t("config.modelSelect.fetch")}
                 </Button>
             </div>
-            {isVod ? <Alert className="mt-3" type="info" message="腾讯VOD没有文档中的/models接口，请在腾讯VOD页添加预置渠道，模型名填写1.0-pro、1.0-pro-fast、1.0-pro-mini或1.5-pro作为ModelVersion。" /> : isPixmax ? <Alert className="mt-3" type="info" showIcon message="Pixmax 接入指引未提供 /models 列表接口" description="请在「Seedance 官方」页点击「添加 Pixmax 海外渠道」预填四个模型，或在这里按接入指引手动填写请求 model 值。" /> : <div className="mt-2 text-xs text-stone-500">{t("config.modelSelect.description")}</div>}
+            {isVod ? <Alert className="mt-3" type="info" message="腾讯VOD未提供/models接口，请在腾讯VOD页补齐模型：1.0-pro、1.0-pro-fast、1.0-pro-mini、1.5-pro、1.0-lite、1.5-lite，原样作为ModelVersion。" /> : isPixmax ? <Alert className="mt-3" type="info" showIcon message="Pixmax 接入指引未提供 /models 列表接口" description="请在「Seedance 官方」页点击「添加 Pixmax 海外渠道」预填四个模型，或在这里按接入指引手动填写请求 model 值。" /> : <div className="mt-2 text-xs text-stone-500">{t("config.modelSelect.description")}</div>}
 
             <Tabs
                 className="mt-3"

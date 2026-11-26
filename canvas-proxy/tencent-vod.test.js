@@ -28,7 +28,7 @@ test("VOD versions and node parameters map only to documented fields", () => {
     assert.throws(() => vodRequest({ ...input, params: { ...input.params, mode: "frames" }, references: [...input.references, { kind: "video", source: "https://media.example.com/a.mp4" }] }), /首尾帧/);
 });
 
-test("omni task type is sent only for 1.5-pro multimodal references, never text or frame generation", () => {
+test("omni task type is sent only for Pro multimodal references, never text or frame generation", () => {
     const input = fixture();
     const additional = (request) => JSON.parse(JSON.parse(vodRequest(request).body.ExtInfo).AdditionalParameters);
     for (const model of ["1.0-pro", "1.0-pro-fast", "1.0-pro-mini", "1.5-pro"]) {
@@ -40,7 +40,7 @@ test("omni task type is sent only for 1.5-pro multimodal references, never text 
             for (const count of [1, 2]) {
                 assert.deepEqual(additional({ ...request, references: input.references.slice(0, count), params: { ...input.params, mode: "frames" } }), { return_last_frame: true });
             }
-            assert.deepEqual(additional(request), { ...(model === "1.5-pro" ? { omni_reference_task_type: taskType } : {}), return_last_frame: true });
+            assert.deepEqual(additional(request), { omni_reference_task_type: taskType, return_last_frame: true });
         }
     }
     for (const taskType of ["reference", "auto", "edit", "extend"]) {
@@ -50,6 +50,64 @@ test("omni task type is sent only for 1.5-pro multimodal references, never text 
     assert.deepEqual(additional({ ...input, references: [] }), {});
     assert.throws(() => vodRequest({ ...input, references: [], tencentVod: { ...input.tencentVod, taskType: "edit" } }), /必须连接参考视频/);
     assert.throws(() => vodRequest({ ...input, references: [], tencentVod: { ...input.tencentVod, taskType: "extend" } }), /必须连接参考视频/);
+});
+
+test("480P belongs to 1.0 Pro finals or 1.5 Pro drafts; continuation omits sample inputs before upload", async () => {
+    const input = fixture();
+    for (const model of ["1.0-pro", "1.0-pro-fast", "1.0-pro-mini"]) assert.equal(vodRequest({ ...input, model, params: { ...input.params, resolution: "480p" } }).body.OutputConfig.Resolution, "480P");
+    const draft = { ...input, params: { ...input.params, resolution: "480p" }, tencentVod: { ...input.tencentVod, draft: true } };
+    assert.equal(JSON.parse(JSON.parse(vodRequest(draft).body.ExtInfo).AdditionalParameters).draft, true);
+    assert.throws(() => vodRequest({ ...draft, model: "1.0-pro" }), /仅1.5-pro/);
+    const formal = { ...input, prompt: "must not be resent", references: [{ kind: "image", source: "data:image/png;base64,AQ==" }], tencentVod: { ...input.tencentVod, draft: false, draftTaskId: "original-draft" } };
+    let creates = 0;
+    const result = await generateTencentVod(formal, { wait: immediate, uploadToCos: async () => { throw new Error("formal must not upload"); }, call: async (action, body) => {
+        if (action === "CreateAigcVideoTask") {
+            creates++;
+            assert.deepEqual(Object.keys(body).sort(), ["ExtInfo", "ModelName", "ModelVersion", "OutputConfig", "SessionId", "SubAppId"]);
+            assert.deepEqual(body.OutputConfig, { StorageMode: "Temporary", Resolution: "1080P" });
+            assert.deepEqual(JSON.parse(JSON.parse(body.ExtInfo).AdditionalParameters), { draft_task_id: "original-draft" });
+            return { TaskId: "new-final" };
+        }
+        assert.equal(body.TaskId, "new-final");
+        return { Status: "FINISH", AigcVideoTask: { ErrCode: 0, Output: { FileInfos: [{ FileType: "mp4", FileUrl: "https://cdn.example.com/final.mp4" }] } } };
+    } });
+    assert.equal(creates, 1); assert.equal(result.url, "https://cdn.example.com/final.mp4");
+});
+
+test("Lite versions enforce their own duration, resolution, material and extension capabilities", async () => {
+    const input = fixture();
+    const lite = { ...input, model: "1.5-lite", params: { ...input.params, seconds: 2, resolution: "480p" }, tencentVod: { ...input.tencentVod, taskType: "reference", seed: "42", returnLastFrame: true, generateMode: "Fast" } };
+    const body = vodRequest(lite).body;
+    assert.equal(body.OutputConfig.Duration, 2); assert.equal(body.OutputConfig.Resolution, "480P");
+    assert.ok(!body.Seed && !body.OutputConfig.LogoAdd);
+    const ext = JSON.parse(body.ExtInfo); assert.equal(ext.AdditionalParameters, undefined); assert.equal(JSON.parse(ext.WandVegaParameters).GenerateMode, undefined);
+    assert.throws(() => vodRequest({ ...lite, tencentVod: { ...lite.tencentVod, taskType: "edit" } }), /Pro/);
+    assert.throws(() => vodRequest({ ...lite, references: Array.from({ length: 11 }, () => input.references[0]) }), /最多10张/);
+    const lite10 = { ...lite, model: "1.0-lite", params: { ...lite.params, seconds: 4, resolution: "768p" } };
+    assert.equal(vodRequest(lite10).body.OutputConfig.Resolution, "768P");
+    assert.equal(JSON.parse(JSON.parse(vodRequest(lite10).body.ExtInfo).WandVegaParameters).GenerateMode, "Fast");
+    assert.throws(() => vodRequest({ ...lite10, params: { ...lite10.params, seconds: -1 } }), /不支持自动/);
+    assert.throws(() => vodRequest({ ...lite10, params: { ...lite10.params, resolution: "720p" } }), /分辨率/);
+    await generateTencentVod(lite, { wait: immediate, uploadToCos: async () => "https://cos.example.com/lite.png", call: async (action, request) => {
+        assert.notEqual(action, "CreateAigcMaterial");
+        if (action === "CreateAigcVideoTask") { assert.ok(request.FileInfos.every((file) => file.Url.startsWith("https://cos.example.com/"))); return { TaskId: "lite-original" }; }
+        return { Status: "FINISH", AigcVideoTask: { ErrCode: 0, Output: { FileInfos: [{ FileType: "mp4", FileUrl: "https://cdn.example.com/lite.mp4" }] } } };
+    } });
+});
+
+test("Pro edit treats a connected image as reference even when an old node retained frames mode", async () => {
+    for (const model of ["1.0-pro", "1.5-pro"]) {
+        const input = fixture();
+        await generateTencentVod({ ...input, model, params: { ...input.params, mode: "frames", seconds: -1 }, references: [...input.references, { kind: "video", source: "https://cos.example.com/input.mp4" }], tencentVod: { ...input.tencentVod, usePrivateAssets: false, taskType: "edit" } }, { wait: immediate, uploadToCos: async () => "https://cos.example.com/image.png", call: async (action, body) => {
+            if (action === "CreateAigcVideoTask") {
+                assert.ok(body.FileInfos.every((file) => file.Usage === "Reference")); assert.equal(body.FileInfos.at(-1).Category, "Video");
+                assert.equal(body.OutputConfig.Duration, -1); assert.equal(body.OutputConfig.AspectRatio, "adaptive");
+                assert.equal(JSON.parse(JSON.parse(body.ExtInfo).AdditionalParameters).omni_reference_task_type, "edit");
+                return { TaskId: "edit-once" };
+            }
+            return { Status: "FINISH", AigcVideoTask: { ErrCode: 0, Output: { FileInfos: [{ FileType: "mp4", FileUrl: "https://cdn.example.com/edit.mp4" }] } } };
+        } });
+    }
 });
 
 test("text, first-frame and first-last-frame submissions omit omni task type and retrieve the original video", async () => {

@@ -63,7 +63,7 @@ export function buildGeminiAudioBody(model: string, prompt: string, value?: Gemi
         settings.musicKey && `调性：${settings.musicKey}`, !caps.clip && settings.musicDuration && `期望时长：${settings.musicDuration}`,
     ].filter(Boolean).join("\n");
     const lyrics = settings.musicMode !== "instrumental" && settings.musicLyrics?.trim() ? `\n\n以下为指定歌词（与音乐指令分开）：\n${settings.musicLyrics}` : "";
-    return { model, store: false, input: `${prompt}${directions ? `\n\n音乐指令：\n${directions}` : ""}${lyrics}`, ...(settings.musicFormat === "wav" ? { response_format: { type: "audio" } } : {}) };
+    return { model, store: false, input: `${prompt}${directions ? `\n\n音乐指令：\n${directions}` : ""}${lyrics}`, ...(settings.musicFormat === "wav" ? { response_format: { type: "audio", mime_type: "audio/wav" } } : {}) };
 }
 
 export async function requestGeminiAudio(config: AiConfig, prompt: string, options?: { signal?: AbortSignal; images?: ReferenceImage[]; background?: BackgroundContext }): Promise<GeminiAudioResult> {

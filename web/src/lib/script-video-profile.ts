@@ -8,7 +8,11 @@ export function isSeedanceSeriesScript(script?: string) {
 }
 
 export function isSeedanceDraftScript(script?: string) {
-    return isSeedance25AssetsScript(script) || isSeedanceSeriesScript(script);
+    return isSeedance25AssetsScript(script) || isSeedanceSeriesScript(script) || isTencentVodScript(script);
+}
+
+export function isTencentVodScript(script?: string) {
+    return /^\s*\/\/\s*@canvas-video-profile\s+tencent-vod\s*$/m.test(script || "");
 }
 
 // These are this opt-in protocol's documented IDs, not aliases for the generic video route.

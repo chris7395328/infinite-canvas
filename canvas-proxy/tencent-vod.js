@@ -3,7 +3,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { providerError } from "./provider-error.js";
 
 const ENDPOINT = "https://vod.intl.tencentcloudapi.com/";
-const VERSIONS = ["1.0-pro", "1.0-pro-fast", "1.0-pro-mini", "1.5-pro"];
+const VERSIONS = ["1.0-pro", "1.0-pro-fast", "1.0-pro-mini", "1.5-pro", "1.0-lite", "1.5-lite"];
 const required = (value, label) => { if (!String(value || "").trim()) throw new Error(`缺少 ${label}`); return String(value).trim(); };
 
 // Tencent's official SDK performs TC3 signing afresh for every API request.
@@ -36,29 +36,50 @@ export function vodRequest(input) {
     if (!Number.isSafeInteger(subAppId) || subAppId <= 0) throw new Error("请填写有效的 VOD SubAppId");
     if (!VERSIONS.includes(input.model)) throw new Error("请选择文档中的 VOD 模型版本：" + VERSIONS.join("、"));
     const pro15 = input.model === "1.5-pro";
+    const pro = input.model.includes("pro");
+    const lite15 = input.model === "1.5-lite";
     const params = input.params || {};
+    const draft = settings.draft === true;
+    const formal = !draft && Boolean(settings.draftTaskId);
+    if ((draft || formal) && !pro15) throw new Error("仅1.5-pro支持草稿及样片转正");
+    const resolution = ({ "480p": "480P", "720p": "720P", "768p": "768P", "1080p": "1080P", "1440p": "2K", "2160p": "4K", "2k": "2K", "4k": "4K" })[String(params.resolution || "720p").toLowerCase()];
+    const resolutions = pro15 ? draft ? ["480P"] : ["720P", "1080P", "2K", "4K"] : input.model === "1.0-lite" ? ["480P", "768P", "1080P", "2K", "4K"] : ["480P", "720P", "1080P", "2K", "4K"];
+    if (!resolutions.includes(resolution)) throw new Error(`VOD ${input.model}${draft ? "草稿" : "正式输出"}分辨率支持${resolutions.join("、")}${pro15 && !draft ? "；480P请开启草稿模式" : ""}`);
+    if (formal) {
+        // Continuation inherits the original sample. Do not resend Prompt, FileInfos, Seed or duration.
+        const body = { SubAppId: subAppId, ModelName: "wand-vega-video", ModelVersion: input.model, OutputConfig: { StorageMode: "Temporary", Resolution: resolution }, ExtInfo: JSON.stringify({ AdditionalParameters: JSON.stringify({ draft_task_id: required(settings.draftTaskId, "草稿任务ID") }) }), SessionId: randomUUID() };
+        return { body, references: [], frames: false, settings, subAppId };
+    }
     const duration = Number(params.seconds);
-    if (!Number.isFinite(duration) || duration !== -1 && (duration < 4 || duration > (pro15 ? 30 : 15))) throw new Error(`VOD ${input.model} 支持4～${pro15 ? 30 : 15}秒，或-1自动时长`);
-    const resolution = ({ "720p": "720P", "1080p": "1080P", "1440p": "2K", "2160p": "4K", "2k": "2K", "4k": "4K" })[String(params.resolution || "720p").toLowerCase()];
-    if (!resolution) throw new Error("VOD文档列出的分辨率为720P、1080P、2K、4K；具体模型权限以上游为准");
+    const min = lite15 ? 2 : 4, max = pro15 || lite15 ? 30 : 15;
+    if (!Number.isFinite(duration) || duration === -1 && input.model === "1.0-lite" || duration !== -1 && (duration < min || duration > max)) throw new Error(`VOD ${input.model} 支持${min}～${max}秒${input.model !== "1.0-lite" ? "，或-1自动时长" : "，不支持自动时长"}`);
     let ratio = params.ratio === "auto" || !params.ratio ? "adaptive" : params.ratio;
     const taskType = settings.taskType || "reference";
     if (!["reference", "auto", "edit", "extend"].includes(taskType)) throw new Error("无效的VOD任务类型");
-    if (!pro15 && ["edit", "extend"].includes(taskType)) throw new Error("视频编辑／延长请选1.5-pro");
+    if (!pro && ["edit", "extend"].includes(taskType)) throw new Error("视频编辑／延长请选Pro系列");
     if (["edit", "extend"].includes(taskType)) ratio = "adaptive";
     if (!["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"].includes(ratio)) throw new Error("不支持的VOD画面比例");
     const references = input.references || [];
     if (!Array.isArray(references) || references.some((item) => !["image", "video", "audio"].includes(item.kind) || typeof item.source !== "string")) throw new Error("无效的VOD参考素材");
     const counts = Object.fromEntries(["image", "video", "audio"].map((kind) => [kind, references.filter((item) => item.kind === kind).length]));
-    if (counts.image > (pro15 ? 30 : 9) || counts.video > (pro15 ? 10 : 3) || counts.audio > (pro15 ? 10 : 3) || references.length > (pro15 ? 50 : 12)) throw new Error(pro15 ? "1.5-pro最多30张图、10段视频、10段音频，合计50份" : "1.0-pro系列最多9张图、3段视频、3段音频，合计12份");
+    const limits = pro15 ? [30, 10, 10, 50] : lite15 ? [10, 5, 5, 20] : [9, 3, 3, pro ? 15 : 12];
+    if (counts.image > limits[0] || counts.video > limits[1] || counts.audio > limits[2] || references.length > limits[3]) throw new Error(`${input.model}最多${limits[0]}张图、${limits[1]}段视频、${limits[2]}段音频，合计${limits[3]}份`);
     if (counts.audio && !counts.image && !counts.video) throw new Error("参考音频必须搭配图片或视频");
     if (["edit", "extend"].includes(taskType) && !counts.video) throw new Error("视频编辑／延长必须连接参考视频节点");
-    const frames = params.mode === "frames" && counts.image > 0;
+    const frames = params.mode === "frames" && counts.image > 0 && !["edit", "extend"].includes(taskType);
     if (frames && (counts.image > 2 || counts.video || counts.audio)) throw new Error("首尾帧仅支持一张首帧或两张首尾帧，不能混用其他参考素材，请切换全参考");
-    const additional = { ...(pro15 && references.length > 0 && !frames ? { omni_reference_task_type: taskType } : {}), ...(settings.returnLastFrame ? { return_last_frame: true } : {}) };
+    if (frames && pro) ratio = "adaptive";
+    const additional = { ...(pro && references.length > 0 && !frames ? { omni_reference_task_type: taskType } : {}), ...(pro && settings.returnLastFrame ? { return_last_frame: true } : {}), ...(draft ? { draft: true } : {}) };
     const wand = { ReturnVegaUsage: true, EnhancePromptMode: settings.enhancePrompt ? "enable" : "disable" };
-    const body = { SubAppId: subAppId, ModelName: "wand-vega-video", ModelVersion: input.model, Prompt: required(input.prompt, "提示词"), OutputConfig: { StorageMode: "Temporary", Duration: taskType === "edit" ? -1 : duration, Resolution: resolution, AspectRatio: ratio, AudioGeneration: params.generateAudio === false ? "Disabled" : "Enabled", LogoAdd: params.watermark ? "Enabled" : "Disabled" }, ExtInfo: JSON.stringify({ AdditionalParameters: JSON.stringify(additional), WandVegaParameters: JSON.stringify(wand) }), SessionId: randomUUID() };
-    if (settings.seed !== "" && settings.seed !== undefined && Number(settings.seed) !== -1) {
+    if (input.model === "1.0-lite") {
+        if (settings.generateMode && !["Standard", "Fast", "StandardMovie"].includes(settings.generateMode)) throw new Error("无效的Lite生成模式");
+        if (settings.videoQualityMode && !["Standard", "Fast", "SuperFast"].includes(settings.videoQualityMode)) throw new Error("无效的Lite画质模式");
+        if (settings.generateMode) wand.GenerateMode = settings.generateMode;
+        if (settings.videoQualityMode) wand.VideoQualityMode = settings.videoQualityMode;
+    }
+    const ext = { ...(pro || Object.keys(additional).length ? { AdditionalParameters: JSON.stringify(additional) } : {}), WandVegaParameters: JSON.stringify(wand) };
+    const body = { SubAppId: subAppId, ModelName: "wand-vega-video", ModelVersion: input.model, ...(input.prompt?.trim() ? { Prompt: input.prompt } : references.length ? {} : { Prompt: required(input.prompt, "提示词") }), OutputConfig: { StorageMode: "Temporary", Duration: taskType === "edit" ? -1 : duration, Resolution: resolution, AspectRatio: ratio, AudioGeneration: params.generateAudio === false ? "Disabled" : "Enabled", ...(pro ? { LogoAdd: params.watermark ? "Enabled" : "Disabled" } : {}) }, ExtInfo: JSON.stringify(ext), SessionId: randomUUID() };
+    if (pro && settings.seed !== "" && settings.seed !== undefined && Number(settings.seed) !== -1) {
         if (!Number.isSafeInteger(Number(settings.seed))) throw new Error("Seed必须为整数");
         body.Seed = Number(settings.seed);
     }
@@ -103,7 +124,8 @@ export async function generateTencentVod(input, { signal, uploadToCos, onTask = 
             url = item.source;
             if (url.startsWith("data:")) url = await uploadToCos(url, item.kind, input.cos || {}, signal);
             if (!/^https?:\/\//i.test(url) && !/^asset:\/\/asset-[^/\s]+\/?$/.test(url)) throw new Error("参考素材必须为COS公网直链或本VOD应用的asset ID");
-            if (settings.usePrivateAssets !== false && !url.startsWith("asset://")) {
+            if (!body.ModelVersion.includes("pro") && url.startsWith("asset://")) throw new Error("Lite版本请使用COS公网URL，不支持Pro私域素材ID");
+            if (body.ModelVersion.includes("pro") && settings.usePrivateAssets !== false && !url.startsWith("asset://")) {
                 const created = await call("CreateAigcMaterial", { SubAppId: subAppId, FileInfo: { Type: "Url", Url: url }, AssetType: item.kind[0].toUpperCase() + item.kind.slice(1), GroupId: groupId, AssetName: `canvas-${item.kind}-${randomUUID()}`, IsRealPerson: "False", GroupName: "Infinite Canvas", SessionId: randomUUID() });
                 if (!created.TaskId) throw new Error("VOD素材入库未返回TaskId，尚未提交视频生成");
                 const output = await query(created.TaskId, "CreateAigcMaterialTask");
