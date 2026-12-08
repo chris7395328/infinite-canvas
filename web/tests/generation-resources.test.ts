@@ -161,14 +161,14 @@ test("batch download creates one ZIP with unique valid filenames; insertion payl
     expect(await generationResourcePayload({ ...base, id: "t", kind: "text", content: "生成文字" })).toEqual({ kind: "text", title: "同名/素材", content: "生成文字", offset: undefined });
 });
 
-test("deleting history persists tombstones without deleting media and backfill cannot resurrect it", async () => {
+test("deleting history persists tombstones, deletes local media to free space, and backfill cannot resurrect it", async () => {
     const saved = useGenerationResourceStore.getState().resources.find((entry) => entry.storageKey === "image:a")!;
     expect(saved).toBeDefined();
     await removeGenerationResources([saved.id, saved.id]);
     expect(useGenerationResourceStore.getState().resources.some((entry) => entry.id === saved.id)).toBe(false);
     expect(stores.get("generation_resource_deletions")!.has(saved.id)).toBe(true);
     expect(stores.get("generation_resources")!.has(saved.id)).toBe(false);
-    expect(stores.get("image_files")!.has("image:a")).toBe(true);
+    expect(stores.get("image_files")!.has("image:a")).toBe(false);
     await saveGenerationResource(saved);
     expect(useGenerationResourceStore.getState().resources.some((entry) => entry.id === saved.id)).toBe(false);
     expect(useGenerationResourceStore.getState().resources.some((entry) => entry.storageKey === "image:b")).toBe(true);

@@ -97,13 +97,13 @@ export function CanvasGenerationHistoryModal({ open, onClose, onInsert }: { open
         if (!items.length) return;
         modal.confirm({
             zIndex: 1300,
-            title: `删除${items.length}条生成历史？`, content: "只删除历史记录，不删除画布节点、仍在使用的素材，也不取消上游任务。删除后不会因项目扫描再次出现。",
-            okText: "删除历史", cancelText: "取消", okButtonProps: { danger: true },
+            title: `删除${items.length}条生成历史？`, content: "将同时删除对应的本地素材文件以释放存储空间（不删除画布节点、不取消上游任务）。若画布节点仍引用该文件，节点将显示丢失文件报错。删除后不会因项目扫描再次出现。",
+            okText: "删除并释放空间", cancelText: "取消", okButtonProps: { danger: true },
             onOk: () => execute("delete", async () => {
                 await removeGenerationResources(items.map((entry) => entry.id));
                 toggle(items.map((entry) => entry.id), false);
                 if (items.some((entry) => entry.id === detailId)) setDetailId(null);
-                message.success("已删除历史记录，画布素材未改动");
+                message.success("已删除历史记录并释放本地素材空间");
             }),
         });
     };

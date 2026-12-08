@@ -61,17 +61,38 @@ export async function saveGenerationResource(resource: Omit<GenerationResource, 
     });
 }
 
-/** Delete history only. A durable marker prevents project backfill/receipt recovery from resurrecting it. */
+/** Delete history and release corresponding local media files; a durable marker prevents backfill resurrection. */
 export async function removeGenerationResources(ids: Iterable<string>) {
     await loadGenerationResources();
+    const removedKeys = new Set<string>();
     await mutate(async () => {
+        const current = useGenerationResourceStore.getState().resources;
         for (const id of new Set(ids)) {
+            const target = current.find((entry) => entry.id === id);
+            if (target?.storageKey) removedKeys.add(target.storageKey);
             await deletions.setItem(id, { id });
             deleted.add(id);
             useGenerationResourceStore.setState((state) => ({ resources: state.resources.filter((entry) => entry.id !== id) }));
             await storage.removeItem(id);
         }
     });
+    const keys = Array.from(removedKeys);
+    if (keys.length) {
+        const imageKeys = keys.filter((key) => key.startsWith("image:"));
+        const mediaKeys = keys.filter((key) => !key.startsWith("image:"));
+        const [{ deleteStoredImages }, { deleteStoredMedia }] = await Promise.all([
+            import("@/services/image-storage"),
+            import("@/services/file-storage"),
+        ]);
+        await Promise.all([
+            imageKeys.length ? deleteStoredImages(imageKeys) : Promise.resolve(),
+            mediaKeys.length ? deleteStoredMedia(mediaKeys) : Promise.resolve(),
+        ]);
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("canvas-storage-deleted", { detail: { keys } }));
+        }
+    }
+    return keys;
 }
 
 export async function generationResourceKeys() {

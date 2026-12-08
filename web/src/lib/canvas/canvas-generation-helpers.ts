@@ -48,25 +48,72 @@ export async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
     return references.every(Boolean) ? (references as ReferenceImage[]) : null;
 }
 
+export const MISSING_LOCAL_FILE_ERROR = "本地文件已丢失（可能已在历史中删除）";
+
+export function markNodesWithDeletedStorageKeys(nodes: CanvasNodeData[], deletedKeys: Set<string>): CanvasNodeData[] {
+    if (!deletedKeys.size) return nodes;
+    let changed = false;
+    const next = nodes.map((node) => {
+        const metadata = node.metadata;
+        if (!metadata) return node;
+        if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) {
+            if (!metadata.storageKey || !deletedKeys.has(metadata.storageKey)) return node;
+            changed = true;
+            return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
+        }
+        if (node.type === CanvasNodeType.Image) {
+            let imagesChanged = false;
+            const images = metadata.images?.map((image) => {
+                if (!image.storageKey || !deletedKeys.has(image.storageKey)) return image;
+                imagesChanged = true;
+                return { ...image, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
+            });
+            const rootMissing = Boolean(metadata.storageKey && deletedKeys.has(metadata.storageKey));
+            if (!rootMissing && !imagesChanged) return node;
+            changed = true;
+            if (images?.length) {
+                const primaryId = metadata.primaryImageId || images[0]?.id;
+                const primary = images.find((image) => image.id === primaryId);
+                return { ...node, metadata: { ...metadata, images, content: rootMissing || primary?.status === "error" ? "" : metadata.content, ...(images.length === 1 && primary?.status === "error" ? { status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } : {}) } };
+            }
+            return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
+        }
+        return node;
+    });
+    return changed ? next : nodes;
+}
+
 export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
     return Promise.all(
         nodes.map(async (node) => {
             const metadata = node.metadata;
             const content = metadata?.content;
-            if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) return { ...node, metadata: { ...metadata, content: await resolveMediaUrl(metadata.storageKey, content) } };
-            if (node.type !== CanvasNodeType.Image || !metadata || !content) return node;
+            if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) {
+                const resolved = await resolveMediaUrl(metadata.storageKey, "");
+                if (!resolved) return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
+                return { ...node, metadata: { ...metadata, content: resolved } };
+            }
+            if (node.type !== CanvasNodeType.Image || !metadata || (!content && !metadata.storageKey && !metadata.images?.length)) return node;
             const images = await Promise.all(
                 (metadata.images || []).map(async (image) => {
-                    if (!image.content) return image;
+                    if (!image.storageKey) return image;
+                    const resolved = await resolveImageUrl(image.storageKey, "");
+                    if (!resolved) return { ...image, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
                     void ensureImagePreview(image.storageKey);
-                    return { ...image, content: await resolveImageUrl(image.storageKey, image.content) };
+                    return { ...image, content: resolved };
                 }),
             );
             if (metadata.storageKey) {
+                const resolved = await resolveImageUrl(metadata.storageKey, "");
+                if (!resolved) {
+                    if (images.length > 1) return { ...node, metadata: { ...metadata, content: "", images } };
+                    return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR, ...(images.length ? { images } : {}) } };
+                }
                 void ensureImagePreview(metadata.storageKey);
-                return { ...node, metadata: { ...metadata, content: await resolveImageUrl(metadata.storageKey, content), images } };
+                return { ...node, metadata: { ...metadata, content: resolved, ...(images.length ? { images } : {}) } };
             }
-            if (!content.startsWith("data:image/")) return node;
+            if (images.length) return { ...node, metadata: { ...metadata, images } };
+            if (!content?.startsWith("data:image/")) return node;
             return { ...node, metadata: { ...metadata, ...imageMetadata(await uploadImage(content)) } };
         }),
     );

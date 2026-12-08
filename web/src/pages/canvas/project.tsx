@@ -80,6 +80,7 @@ import {
     hasResumableVideoTask,
     hydrateAssistantImages,
     hydrateCanvasImages,
+    markNodesWithDeletedStorageKeys,
     imageExtension,
     isAudioFile,
     isGenerationCanceled,
@@ -360,6 +361,16 @@ function InfiniteCanvasPage() {
         window.addEventListener("canvas-background-task", started);
         return () => window.removeEventListener("canvas-background-task", started);
     }, [projectId, message]);
+
+    useEffect(() => {
+        const onStorageDeleted = (event: Event) => {
+            const keys = (event as CustomEvent<{ keys?: string[] }>).detail?.keys;
+            if (!keys?.length) return;
+            setNodes((prev) => markNodesWithDeletedStorageKeys(prev, new Set(keys)));
+        };
+        window.addEventListener("canvas-storage-deleted", onStorageDeleted);
+        return () => window.removeEventListener("canvas-storage-deleted", onStorageDeleted);
+    }, []);
 
     const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController()) => {
         const previous = generationRequestsRef.current.get(targetNodeId);

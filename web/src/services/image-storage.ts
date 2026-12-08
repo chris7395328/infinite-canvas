@@ -210,8 +210,12 @@ function cacheImagePreview(storageKey: string, preview: Blob) {
 
 async function deleteImagePreview(storageKey: string) {
     const url = previewUrls.get(storageKey);
-    if (url) URL.revokeObjectURL(url);
-    previewUrls.delete(storageKey);
+    if (url) {
+        URL.revokeObjectURL(url);
+        previewUrls.delete(storageKey);
+        previewRevision += 1;
+        previewListeners.forEach((listener) => listener());
+    }
     await previewStore.removeItem(storageKey).catch(() => undefined);
 }
 
