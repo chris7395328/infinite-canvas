@@ -147,6 +147,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
             videoDuration: node?.metadata?.seedanceVideoDuration ?? seedance.videoDuration,
             draftTaskId: draft ? node?.metadata?.seedanceDraftTaskId : undefined,
             formalResolution: node?.metadata?.seedanceFormalResolution,
+            enable25Controls: node?.metadata?.seedance25Controls ?? seedance.enable25Controls,
         },
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         geminiAudio: node?.metadata?.geminiAudio ?? config.geminiAudio,

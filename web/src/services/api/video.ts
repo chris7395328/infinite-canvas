@@ -131,7 +131,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
             audios,
             params: {
                 ...(seriesEdit ? { video_duration: videoDuration } : {}),
-                seconds: config.apiFormat === "tencent-vod" || assetsProfile ? Number(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds),
+                seconds: config.apiFormat === "tencent-vod" || assetsProfile || String(config.videoSeconds).trim() === "-1" ? Number(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds),
                 size: normalizeVideoSize(config.size, config.vquality),
                 resolution: normalizeVideoResolution(config.vquality),
                 ratio: (config.apiFormat === "tencent-vod" || isSeedanceSeriesScript(script)) && inferVideoRatio(config.size) === "auto" ? "adaptive" : videoAspectRatio(config.size),

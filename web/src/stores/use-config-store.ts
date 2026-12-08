@@ -66,6 +66,7 @@ export type SeedanceConfig = {
     videoDuration?: string;
     draftQuote?: string;
     draftQuoteExpiresAt?: number;
+    enable25Controls?: boolean;
 };
 
 export type AiConfig = {

@@ -87,6 +87,7 @@ export type CanvasNodeMetadata = {
     seedanceVideoDuration?: string;
     seedanceDraftTaskId?: string;
     seedanceFormalResolution?: string;
+    seedance25Controls?: boolean;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;

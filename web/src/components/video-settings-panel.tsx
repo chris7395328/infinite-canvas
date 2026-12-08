@@ -30,7 +30,7 @@ export const videoResolutionOptions = resolutionOptions.map((item) => ({ value: 
 export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, get label() { return item.value === "auto" ? i18n.t("settingsPanels.common.auto") : item.value; } }));
 export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX };
 
-export type VideoSettingsKey = "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "seedanceDraft" | "seedanceTaskType" | "seedanceSeed" | "seedanceCameraFixed" | "seedanceReturnLastFrame" | "seedanceOutputFormat" | "seedanceSearchEnabled" | "seedanceVideoDuration";
+export type VideoSettingsKey = "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "seedanceDraft" | "seedanceTaskType" | "seedanceSeed" | "seedanceCameraFixed" | "seedanceReturnLastFrame" | "seedanceOutputFormat" | "seedanceSearchEnabled" | "seedanceVideoDuration" | "seedance25Controls";
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
@@ -42,7 +42,7 @@ type VideoSettingsPanelProps = {
 
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
-    const isSeedance25 = isVolcengineSeedance25(config);
+    const autoSeedance25 = isVolcengineSeedance25(config);
     const isAssetsProfile = isSeedance25AssetsScript(resolveModelScript(config, config.model));
     const series = seedanceSeriesCapabilities(resolveModelScript(config, config.model), config.model);
     const modelName = modelOptionName(config.model).replace(/^models\//, "").toLowerCase();
@@ -55,6 +55,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const isSeedance20 = isOfficialArk && seedanceModelVersion(config, config.model) === "2.0";
     const isSeedance20Fast = isSeedance20 && /fast|mini/.test(modelName);
     const isOmni = channel.apiFormat === "gemini" && /^https:\/\/generativelanguage\.googleapis\.com(?:\/|$)/i.test(channel.baseUrl) && /^gemini-omni-/.test(modelName);
+    const canToggleSeedance25 = !autoSeedance25 && !isVod && !series && !isOmni;
+    const manualSeedance25 = canToggleSeedance25 && Boolean(seedance.enable25Controls);
+    const isSeedance25 = autoSeedance25 || manualSeedance25;
     const seriesEdit = Boolean(series?.v25 && seedance.taskType === "edit");
     const inputVideoSeconds = String(seedance.videoDuration ?? "").trim() ? Number(seedance.videoDuration) : undefined;
     const isDraft = (isVod ? vod?.draft : isSeedance25) && !seriesEdit && seedance.draft;
@@ -63,7 +66,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const seconds = Math.max(minSeconds, Math.round(Number(config.videoSeconds) || 6));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const omniResolutionOptions = [{ value: "360", label: "360p" }, { value: "720", label: "720p" }, { value: "1080", label: "1080p" }, { value: "2160", label: "4K" }];
-    const allowedResolutions = series ? resolutionOptions.filter((item) => series.resolutions.includes(item.value)) : vod ? vod.resolutions.map((value) => ({ value, label: value === "1440" ? "2K" : value === "2160" ? "4K" : value + "P" })) : isOmni ? omniResolutionOptions : isSeedance20Fast ? resolutionOptions.filter((item) => item.value !== "1080") : resolutionOptions;
+    const manual25ResolutionOptions = [...resolutionOptions, { value: "2160", label: "4K" }];
+    const allowedResolutions = series ? resolutionOptions.filter((item) => series.resolutions.includes(item.value)) : vod ? vod.resolutions.map((value) => ({ value, label: value === "1440" ? "2K" : value === "2160" ? "4K" : value + "P" })) : isOmni ? omniResolutionOptions : manualSeedance25 ? manual25ResolutionOptions : isSeedance20Fast ? resolutionOptions.filter((item) => item.value !== "1080") : resolutionOptions;
     const requestedResolution = parseVideoResolution(config.vquality);
     const resolution = isDraft ? "480" : allowedResolutions.some((item) => item.value === requestedResolution) ? requestedResolution : vod?.resolutions[1] || "720";
     const selectedRatio = inferVideoRatio(config.size || "auto");
@@ -78,7 +82,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         else applySize(nextResolution, selectedRatio);
     };
     useEffect(() => {
-        const smartEdit = (vod?.autoDuration || isAssetsProfile || series || isSeedance25 && seedance.taskType === "edit") && config.videoSeconds === "-1";
+        const smartEdit = (vod?.autoDuration || isAssetsProfile || series || manualSeedance25 || isSeedance25 && seedance.taskType === "edit") && config.videoSeconds === "-1";
         if (!seriesEdit && !smartEdit && String(seconds) !== String(config.videoSeconds)) onConfigChange("videoSeconds", String(seconds));
         if (series) {
             if (seedance.taskType === "extend" || !series.v25 && seedance.taskType === "edit") onConfigChange("seedanceTaskType", "reference");
@@ -98,7 +102,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             const nextSize = computeVideoSize(resolution, selectedRatio);
             if (config.size !== nextSize) onConfigChange("size", nextSize);
         }
-    }, [config.model, config.size, config.videoSeconds, config.vquality, seedance.taskType, seedance.outputFormat, seconds, isDraft, isSeedance25, isAssetsProfile, isVod, isVod15, fixedDimensions, resolution, requestedResolution, selectedRatio, onConfigChange, Boolean(series), seriesEdit, seedance.draft]);
+    }, [config.model, config.size, config.videoSeconds, config.vquality, seedance.taskType, seedance.outputFormat, seconds, isDraft, isSeedance25, manualSeedance25, isAssetsProfile, isVod, isVod15, fixedDimensions, resolution, requestedResolution, selectedRatio, onConfigChange, Boolean(series), seriesEdit, seedance.draft]);
 
     return (
         <ImageSettingsTheme theme={theme}>
@@ -128,6 +132,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                     <div className="text-xs" style={{ color: theme.node.muted }}>{seriesEdit ? "编辑需恰好一段4～30秒视频，可加最多30图，不接受参考音频。输出时长和画幅跟随输入；不支持样片、延长、Seed、水印或MOV等未公布字段。" : series.v25 ? "4～30秒或智能时长；最多30图／10视频／10音频，合计50份。参考素材走已有COS公网URL；样片完成后先确认平台报价再转正片。" : "4～15秒或智能时长；最多9图／3视频／3音频，合计15份。参考素材走已有COS公网URL；不支持编辑或样片。"}</div>
                 </SettingGroup> : null}
+                {canToggleSeedance25 ? (
+                    <label className="flex h-9 items-center justify-between rounded-full border px-3 text-sm" style={{ borderColor: theme.node.stroke }}>
+                        Seedance 2.5 专属控件
+                        <Switch size="small" checked={manualSeedance25} onChange={(checked) => onConfigChange("seedance25Controls", String(checked))} />
+                    </label>
+                ) : null}
                 {isSeedance25 && !series ? (
                     <SettingGroup title="Seedance 2.5" color={theme.node.muted}>
                         <div className="space-y-2.5">
@@ -161,6 +171,18 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 <input type="number" className="min-w-0 flex-1 bg-transparent pr-2 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" value={seedance.seed} onChange={(event) => onConfigChange("seedanceSeed", event.target.value)} onMouseDown={(event) => event.stopPropagation()} />
                             </label> : null}
                         </div>
+                        {manualSeedance25 ? (
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <label className="flex h-9 items-center justify-between rounded-full border px-3 text-sm" style={{ borderColor: theme.node.stroke }}>
+                                    生成音轨
+                                    <Switch size="small" checked={config.videoGenerateAudio !== "false"} onChange={(checked) => onConfigChange("videoGenerateAudio", String(checked))} />
+                                </label>
+                                <label className="flex h-9 items-center justify-between rounded-full border px-3 text-sm" style={{ borderColor: theme.node.stroke }}>
+                                    水印
+                                    <Switch size="small" checked={config.videoWatermark === "true"} onChange={(checked) => onConfigChange("videoWatermark", String(checked))} />
+                                </label>
+                            </div>
+                        ) : null}
                         {isDraft ? <div className="text-xs" style={{ color: theme.node.muted }}>草稿固定为 480p；生成成功后可在视频节点中发起正式生成。</div> : null}
                         {isAssetsProfile ? <div className="text-xs" style={{ color: theme.node.muted }}>素材先经已有COS及当前平台素材库；真人须先在平台认证。首帧／首尾帧使用自适应比例。此渠道未公布固定镜头及Seed参数，不发送；尾帧不会自动另建图片节点。</div> : null}
                     </SettingGroup>
@@ -193,7 +215,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>}
                 </SettingGroup>
                 <SettingGroup title={seriesEdit ? "输入视频实际时长（秒）" : t("settingsPanels.video.seconds")} color={theme.node.muted}>
-                    {!seriesEdit && (vod?.autoDuration || isAssetsProfile || series) ? <label className="mb-2 flex items-center gap-2 text-xs">自动时长<Switch size="small" disabled={Boolean(vod?.pro && seedance.taskType === "edit")} checked={config.videoSeconds === "-1"} onChange={(value) => onConfigChange("videoSeconds", value ? "-1" : "6")} /></label> : null}
+                    {!seriesEdit && (vod?.autoDuration || isAssetsProfile || series || manualSeedance25) ? <label className="mb-2 flex items-center gap-2 text-xs">自动时长<Switch size="small" disabled={Boolean((vod?.pro || manualSeedance25) && seedance.taskType === "edit")} checked={config.videoSeconds === "-1"} onChange={(value) => onConfigChange("videoSeconds", value ? "-1" : "6")} /></label> : null}
                     {seriesEdit ? <>
                         <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                             <Slider aria-label="输入视频实际时长（秒）" className="min-w-0 flex-1" min={4} max={30} step={0.001} value={Number.isFinite(inputVideoSeconds) ? inputVideoSeconds : null} onChange={(value) => onConfigChange("seedanceVideoDuration", String(Array.isArray(value) ? value[0] : value))} />
@@ -203,7 +225,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <button type="button" className="cursor-pointer text-xs hover:opacity-70" style={{ color: theme.node.muted }} onMouseDown={(event) => event.stopPropagation()} onClick={() => onConfigChange("seedanceVideoDuration", "")}>{inputVideoSeconds === undefined ? "当前自动读取输入视频时长" : "恢复自动读取输入视频时长"}</button>
                         <div className="text-xs">留空时从连接的输入视频节点读取；无法识别时请手动填写实际秒数，支持小数，不是期望的输出时长。提交 video_duration；编辑标记 duration 仍为 0，输出跟随输入。按秒计价暂不能估算。</div>
                     </> :
-                    (isVod || isAssetsProfile || series) && config.videoSeconds === "-1" ? <div className="text-xs">由模型决定；按秒计价暂不能估算费用。</div> :
+                    (isVod || isAssetsProfile || series || manualSeedance25) && config.videoSeconds === "-1" ? <div className="text-xs">由模型决定；按秒计价暂不能估算费用。</div> :
                     <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
                         <Slider className="min-w-0 flex-1" min={minSeconds} max={maxSeconds} step={1} value={Math.min(maxSeconds, seconds)} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
                         <SecondsInput value={seconds} theme={theme} min={minSeconds} onCommit={(value) => onConfigChange("videoSeconds", String(value ?? 6))} />

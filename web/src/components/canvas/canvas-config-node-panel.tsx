@@ -180,6 +180,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
             videoDuration: node.metadata?.seedanceVideoDuration ?? seedance.videoDuration,
             draftTaskId: draft ? node.metadata?.seedanceDraftTaskId : undefined,
             formalResolution: node.metadata?.seedanceFormalResolution,
+            enable25Controls: node.metadata?.seedance25Controls ?? seedance.enable25Controls,
         },
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         geminiAudio: node.metadata?.geminiAudio ?? globalConfig.geminiAudio,
@@ -203,6 +204,7 @@ function videoConfigPatch(key: VideoSettingsKey, value: string): Partial<CanvasN
     if (key === "seedanceOutputFormat") return { seedanceOutputFormat: value === "mov" ? "mov" : "mp4" };
     if (key === "seedanceSearchEnabled") return { seedanceSearchEnabled: value === "true" };
     if (key === "seedanceVideoDuration") return { seedanceVideoDuration: value };
+    if (key === "seedance25Controls") return { seedance25Controls: value === "true" };
     return { [key]: value };
 }
 

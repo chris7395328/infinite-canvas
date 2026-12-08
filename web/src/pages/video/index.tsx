@@ -538,6 +538,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
                         else if (key === "seedanceOutputFormat") updateSeedance({ outputFormat: value === "mov" ? "mov" : "mp4" });
                         else if (key === "seedanceSearchEnabled") updateSeedance({ searchEnabled: value === "true" });
                         else if (key === "seedanceVideoDuration") updateSeedance({ videoDuration: value });
+                        else if (key === "seedance25Controls") updateSeedance({ enable25Controls: value === "true" });
                         else updateConfig(key, value);
                     }}
                     theme={theme}

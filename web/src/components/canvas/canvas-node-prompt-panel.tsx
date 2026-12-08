@@ -48,7 +48,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
-    const canGenerateFormal = mode === "video" && node.metadata?.seedanceDraft !== false && Boolean(node.metadata?.seedanceDraftTaskId) && (isVolcengineSeedance25(config) || resolveModelChannel(config, config.model).apiFormat === "tencent-vod" && modelOptionName(config.model) === "1.5-pro");
+    const canGenerateFormal = mode === "video" && node.metadata?.seedanceDraft !== false && Boolean(node.metadata?.seedanceDraftTaskId) && (isVolcengineSeedance25(config) || Boolean(config.seedance.enable25Controls) || resolveModelChannel(config, config.model).apiFormat === "tencent-vod" && modelOptionName(config.model) === "1.5-pro");
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
 
@@ -214,6 +214,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
             videoDuration: node.metadata?.seedanceVideoDuration ?? seedance.videoDuration,
             draftTaskId: draft ? node.metadata?.seedanceDraftTaskId : undefined,
             formalResolution: node.metadata?.seedanceFormalResolution,
+            enable25Controls: node.metadata?.seedance25Controls ?? seedance.enable25Controls,
         },
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         geminiAudio: node.metadata?.geminiAudio ?? globalConfig.geminiAudio,
@@ -237,6 +238,7 @@ function videoConfigPatch(key: VideoSettingsKey, value: string): Partial<CanvasN
     if (key === "seedanceOutputFormat") return { seedanceOutputFormat: value === "mov" ? "mov" : "mp4" };
     if (key === "seedanceSearchEnabled") return { seedanceSearchEnabled: value === "true" };
     if (key === "seedanceVideoDuration") return { seedanceVideoDuration: value };
+    if (key === "seedance25Controls") return { seedance25Controls: value === "true" };
     return { [key]: value };
 }
 

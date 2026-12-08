@@ -16,7 +16,7 @@ export function createGenerationCostSnapshot(config: AiConfig, projectId: string
     const seconds = model?.capability === "video" ? Number(config.videoSeconds) : model?.capability === "audio" && musicDuration ? Number(musicDuration[1]) * (/分钟|min/i.test(musicDuration[2] || "") ? 60 : 1) : undefined;
     const capability = model?.capability || "image";
     const geminiImage = capability === "image" && geminiImageCapabilities(config.model);
-    const draft = capability === "video" && (!model?.script || isSeedanceDraftScript(model.script)) && isVolcengineSeedance25(config) && resolveModelRequestConfig(config, config.model).seedance.draft;
+    const draft = capability === "video" && (!model?.script || isSeedanceDraftScript(model.script) || Boolean(config.seedance.enable25Controls)) && (isVolcengineSeedance25(config) || Boolean(config.seedance.enable25Controls)) && resolveModelRequestConfig(config, config.model).seedance.draft;
     const resolution = capability === "video" ? normalizePriceResolution(draft ? "480" : /k$/i.test(config.vquality) ? config.vquality : parseVideoResolution(config.vquality), "video")
         : capability === "image" ? normalizePriceResolution(geminiImage ? normalizeGeminiImageSettings(config.model, config).geminiImageSize : inferMediaScale(config.size), "image") : undefined;
     const size = capability === "image" && !geminiImage ? config.size : undefined;
