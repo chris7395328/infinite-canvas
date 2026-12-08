@@ -101,7 +101,7 @@ export function readMediaDimensions(size: string, scale: string, ratio: string) 
 
 export function clampVideoSeconds(value: string) {
     const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds)));
+    return String(Math.max(VIDEO_SECONDS_MIN, seconds));
 }
 
 export function parseVideoResolution(value: string | undefined) {

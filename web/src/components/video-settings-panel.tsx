@@ -1,11 +1,11 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Slider, Switch } from "antd";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { isVolcengineSeedance25, modelOptionName, resolveModelRequestConfig, resolveModelScript, seedanceModelVersion, type AiConfig } from "@/stores/use-config-store";
 import { isSeedance25AssetsScript, seedanceSeriesCapabilities } from "@/lib/script-video-profile";
 import { tencentVodCapabilities } from "@/lib/tencent-vod";
@@ -60,7 +60,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const isDraft = (isVod ? vod?.draft : isSeedance25) && !seriesEdit && seedance.draft;
     const minSeconds = vod?.minSeconds ?? (isOmni ? 3 : VIDEO_SECONDS_MIN);
     const maxSeconds = vod?.maxSeconds ?? series?.maxSeconds ?? (isOmni ? 10 : isSeedance20 ? 15 : VIDEO_SECONDS_MAX);
-    const seconds = Math.round(Math.max(minSeconds, Math.min(maxSeconds, Number(config.videoSeconds) || 6)));
+    const seconds = Math.max(minSeconds, Math.round(Number(config.videoSeconds) || 6));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const omniResolutionOptions = [{ value: "360", label: "360p" }, { value: "720", label: "720p" }, { value: "1080", label: "1080p" }, { value: "2160", label: "4K" }];
     const allowedResolutions = series ? resolutionOptions.filter((item) => series.resolutions.includes(item.value)) : vod ? vod.resolutions.map((value) => ({ value, label: value === "1440" ? "2K" : value === "2160" ? "4K" : value + "P" })) : isOmni ? omniResolutionOptions : isSeedance20Fast ? resolutionOptions.filter((item) => item.value !== "1080") : resolutionOptions;
@@ -205,8 +205,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </> :
                     (isVod || isAssetsProfile || series) && config.videoSeconds === "-1" ? <div className="text-xs">由模型决定；按秒计价暂不能估算费用。</div> :
                     <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
-                        <Slider className="min-w-0 flex-1" min={minSeconds} max={maxSeconds} step={1} value={seconds} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
-                        <SecondsInput value={seconds} theme={theme} min={minSeconds} max={maxSeconds} onCommit={(value) => onConfigChange("videoSeconds", String(value ?? 6))} />
+                        <Slider className="min-w-0 flex-1" min={minSeconds} max={maxSeconds} step={1} value={Math.min(maxSeconds, seconds)} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
+                        <SecondsInput value={seconds} theme={theme} min={minSeconds} onCommit={(value) => onConfigChange("videoSeconds", String(value ?? 6))} />
                         <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                     </div>
                     }
@@ -284,11 +284,16 @@ function SettingGroup({ title, color, children }: { title: string; color: string
     );
 }
 
-function SecondsInput({ value, theme, onCommit, min = VIDEO_SECONDS_MIN, max = VIDEO_SECONDS_MAX, allowEmpty = false }: { value: number | undefined; theme: CanvasTheme; onCommit: (value: number | undefined) => void; min?: number; max?: number; allowEmpty?: boolean }) {
-    const commit = (input: HTMLInputElement) => {
-        if (allowEmpty) { onCommit(input.value.trim() ? Number(input.value) : undefined); return; }
-        const next = Math.max(min, Math.min(max, Number(input.value) || 6));
-        input.value = String(next);
+function SecondsInput({ value, theme, onCommit, min = VIDEO_SECONDS_MIN, max, allowEmpty = false }: { value: number | undefined; theme: CanvasTheme; onCommit: (value: number | undefined) => void; min?: number; max?: number; allowEmpty?: boolean }) {
+    const [text, setText] = useState(() => (value === undefined ? "" : String(value)));
+    useEffect(() => {
+        setText((current) => (value === undefined ? "" : current.trim() !== "" && Number(current) === value ? current : String(value)));
+    }, [value]);
+    const commit = (raw: string) => {
+        if (allowEmpty) { onCommit(raw.trim() ? Number(raw) : undefined); return; }
+        const parsed = Math.round(Number(raw) || 6);
+        const next = Math.max(min, max === undefined ? parsed : Math.min(max, parsed));
+        setText(String(next));
         onCommit(next);
     };
 
@@ -302,9 +307,15 @@ function SecondsInput({ value, theme, onCommit, min = VIDEO_SECONDS_MIN, max = V
                 placeholder={allowEmpty ? "自动" : undefined}
                 aria-label={allowEmpty ? "输入视频实际时长（秒）" : undefined}
                 className="min-w-0 flex-1 bg-transparent px-2 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                defaultValue={value}
-                key={value}
-                onBlur={(event) => commit(event.currentTarget)}
+                value={text}
+                onChange={(event) => {
+                    const raw = event.currentTarget.value;
+                    setText(raw);
+                    if (allowEmpty) return;
+                    const parsed = Number(raw);
+                    if (raw.trim() && Number.isInteger(parsed) && parsed >= min && (max === undefined || parsed <= max)) onCommit(parsed);
+                }}
+                onBlur={(event) => commit(event.currentTarget.value)}
                 onKeyDown={(event) => {
                     if (event.key === "Enter") event.currentTarget.blur();
                 }}
