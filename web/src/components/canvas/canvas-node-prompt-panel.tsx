@@ -144,10 +144,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, isPreparing, onP
                         className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                         danger={isRunning}
                         disabled={preparing || (!isRunning && !prompt.trim())}
-                        onClick={() => {
-                            if (isRunning) onStop(node.id);
-                            else if (!preparing) submit();
-                        }}
+                        onClick={() => (isRunning ? onStop(node.id) : submit())}
                         aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
                     >
                         <span className="flex items-center gap-1.5">
