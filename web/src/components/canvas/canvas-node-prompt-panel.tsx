@@ -24,6 +24,7 @@ export type CanvasNodeGenerationMode = CanvasGenerationMode;
 type CanvasNodePromptPanelProps = {
     node: CanvasNodeData;
     isRunning: boolean;
+    isPreparing?: boolean;
     onPromptChange: (nodeId: string, prompt: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => void;
     onGenerate: (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => void;
@@ -38,7 +39,7 @@ type CanvasNodePromptPanelProps = {
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, onGenerateFormal, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, isRunning, isPreparing, onPromptChange, onConfigChange, onGenerate, onStop, onGenerateFormal, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -51,6 +52,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const canGenerateFormal = mode === "video" && node.metadata?.seedanceDraft !== false && Boolean(node.metadata?.seedanceDraftTaskId) && (isVolcengineSeedance25(config) || Boolean(config.seedance.enable25Controls) || resolveModelChannel(config, config.model).apiFormat === "tencent-vod" && modelOptionName(config.model) === "1.5-pro");
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    const preparing = Boolean(isPreparing) && !isRunning;
 
     // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
     useEffect(() => {
@@ -66,7 +68,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
 
     const submit = () => {
         const text = prompt.trim();
-        if (!text || isRunning) return;
+        if (!text || isRunning || isPreparing) return;
         onGenerate(node.id, mode, text);
     };
 
@@ -141,8 +143,11 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         type="primary"
                         className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                         danger={isRunning}
-                        disabled={!isRunning && !prompt.trim()}
-                        onClick={() => (isRunning ? onStop(node.id) : submit())}
+                        disabled={preparing || (!isRunning && !prompt.trim())}
+                        onClick={() => {
+                            if (isRunning) onStop(node.id);
+                            else if (!preparing) submit();
+                        }}
                         aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
                     >
                         <span className="flex items-center gap-1.5">
@@ -152,6 +157,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                                     <Square className="size-3.5 fill-current" />
                                     <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
                                 </>
+                            ) : preparing ? (
+                                <LoaderCircle className="size-4 animate-spin" />
                             ) : (
                                 <ArrowUp className="size-4" />
                             )}

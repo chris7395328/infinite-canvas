@@ -25,6 +25,7 @@ import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
+import { useConnectionStore } from "@/stores/use-connection-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
@@ -317,6 +318,7 @@ function InfiniteCanvasPage() {
     const pendingConnectionCreateRef = useRef(pendingConnectionCreate);
     const generationRequestsRef = useRef(new Map<string, CanvasGenerationRequest>());
     const preparingGenerationRef = useRef(new Set<string>());
+    const [preparingNodeIds, setPreparingNodeIds] = useState<Set<string>>(() => new Set());
     const videoPollIdsRef = useRef(new Set<string>());
 
     const createHistoryEntry = useCallback(
@@ -2688,7 +2690,13 @@ function InfiniteCanvasPage() {
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, overrides?: Partial<AiConfig>) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             if (!sourceNode || preparingGenerationRef.current.has(nodeId) || generationRequestsRef.current.has(nodeId) || sourceNode.metadata?.status === NODE_STATUS_LOADING) return;
+            const connection = useConnectionStore.getState();
+            if (connection.browserOffline || (effectiveConfig.proxyEnabled && connection.proxyUnreachable)) {
+                message.warning("与服务器连接中断，暂未提交生成；请等顶部提示消失后再试。");
+                return;
+            }
             preparingGenerationRef.current.add(nodeId);
+            setPreparingNodeIds((current) => new Set(current).add(nodeId));
             try {
             // Explicit Generate starts a new attempt in the same media node; receipt recovery remains read-only.
             const isFailedGeneration = sourceNode?.metadata?.status === NODE_STATUS_ERROR && Boolean(sourceNode.metadata.model) && [CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio, CanvasNodeType.Text].some((type) => type === sourceNode.type);
@@ -3170,7 +3178,14 @@ function InfiniteCanvasPage() {
                 if (request) finishGenerationRequest(nodeId, request.controller);
                 setRunningNodeId(null);
                 if (!isGenerationCanceled(error)) message.error(error instanceof Error ? error.message : "生成准备失败，未自动重试。");
-            } finally { preparingGenerationRef.current.delete(nodeId); }
+            } finally {
+                preparingGenerationRef.current.delete(nodeId);
+                setPreparingNodeIds((current) => {
+                    const next = new Set(current);
+                    next.delete(nodeId);
+                    return next;
+                });
+            }
         },
         [backgroundFor, projectId, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
     );
@@ -3591,6 +3606,7 @@ function InfiniteCanvasPage() {
                     node={panelNode}
                     nodes={nodes}
                     isRunning={runningNodeId === panelNode.id}
+                    isPreparing={preparingNodeIds.has(panelNode.id)}
                     mentionReferences={mentionReferencesByNodeId.get(panelNode.id) || EMPTY_REFERENCES}
                     connectedNodes={connectedNodesByNodeId.get(panelNode.id) || []}
                     onPromptChange={handleNodePromptChange}
@@ -3608,7 +3624,7 @@ function InfiniteCanvasPage() {
                 />
                 </CanvasAudioInputsContext.Provider>
             ),
-        [configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleGenerateSeedanceFormal, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+        [configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleGenerateSeedanceFormal, handleNodePromptChange, mentionReferencesByNodeId, nodes, preparingNodeIds, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     const renderNodeContentPanel = useCallback(
@@ -3617,6 +3633,7 @@ function InfiniteCanvasPage() {
             <CanvasConfigNodePanel
                 node={contentNode}
                 isRunning={runningNodeId === contentNode.id}
+                isPreparing={preparingNodeIds.has(contentNode.id)}
                 inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
                 onConfigChange={handleConfigNodeChange}
                 onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
@@ -3628,7 +3645,7 @@ function InfiniteCanvasPage() {
             />
             </CanvasAudioInputsContext.Provider>
         ),
-        [configInputsById, confirmStopGeneration, handleConfigNodeChange, handleGenerateNode, runningNodeId],
+        [configInputsById, confirmStopGeneration, handleConfigNodeChange, handleGenerateNode, preparingNodeIds, runningNodeId],
     );
 
     const hoverPreviewNode = hoverPreviewNodeId ? nodeById.get(hoverPreviewNodeId) || null : null;
