@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { canvasEditorText } from "@/lib/canvas/canvas-editor-text";
+import { appendAtHighlightedNodes, cleanupEmptyAtHighlight, syncAtHighlights } from "@/lib/canvas/at-mention-highlight";
 import { isImeComposing } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
@@ -37,7 +38,8 @@ export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
 export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const themeName = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[themeName];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
     const [mention, setMention] = useState<MentionState | null>(null);
@@ -59,17 +61,18 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
-                editor.append(document.createTextNode(token.value));
+                appendAtHighlightedNodes(editor, token.value, themeName);
                 return;
             }
             const input = referenceById.get(token.nodeId);
             if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
         });
-    }, [inputs, referenceById, theme, tokens]);
+    }, [inputs, referenceById, theme, themeName, tokens]);
 
     const syncFromEditor = () => {
         const editor = editorRef.current;
         if (!editor) return;
+        syncAtHighlights(editor, themeName);
         const next = serializeEditor(editor);
         onChange(next);
         syncMention();
@@ -289,6 +292,7 @@ function removeActiveMention() {
     if (!match) return;
     range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - 1));
     range.deleteContents();
+    cleanupEmptyAtHighlight(selection, range);
 }
 
 function deleteAdjacentReference(key: string) {

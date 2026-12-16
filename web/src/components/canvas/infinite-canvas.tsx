@@ -115,7 +115,15 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         const activeTool = temporaryTool ? (tool === "select" ? "pan" : "select") : tool;
         const shouldPan = event.button === 1 || (event.button === 0 && activeTool === "pan" && isBackgroundClick);
 
+        const reclaimCanvasFocus = () => {
+            if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body && document.activeElement !== event.currentTarget) {
+                document.activeElement.blur();
+            }
+            event.currentTarget.focus({ preventScroll: true });
+        };
+
         if (shouldPan) {
+            reclaimCanvasFocus();
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
             panState.current = {
@@ -133,6 +141,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         }
 
         if (event.button === 0 && isBackgroundClick) {
+            reclaimCanvasFocus();
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
             onCanvasMouseDown?.(event);
@@ -210,7 +219,8 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
     return (
         <div
             ref={containerRef}
-            className="relative h-full w-full select-none overflow-hidden"
+            tabIndex={-1}
+            className="relative h-full w-full select-none overflow-hidden outline-none"
             style={{ background: theme.canvas.background, cursor }}
             onPointerDown={handlePointerDown}
             onDoubleClick={handleDoubleClick}

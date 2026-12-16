@@ -6,7 +6,7 @@ import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
 import { requestEdit, requestGeneration, requestImageQuestion } from "@/services/api/image";
-import { pastedFiles } from "@/services/clipboard";
+import { pastedFiles, readClipboardImages } from "@/services/clipboard";
 import { decodeAudioFile } from "@/lib/audio-editing";
 import { storeCanvasAudio } from "@/services/audio-editing";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
@@ -320,6 +320,7 @@ function InfiniteCanvasPage() {
     const preparingGenerationRef = useRef(new Set<string>());
     const [preparingNodeIds, setPreparingNodeIds] = useState<Set<string>>(() => new Set());
     const videoPollIdsRef = useRef(new Set<string>());
+    const pasteSeqRef = useRef(0);
 
     const createHistoryEntry = useCallback(
         (): CanvasHistoryEntry => ({
@@ -1552,6 +1553,10 @@ function InfiniteCanvasPage() {
 
     const handleNodeMouseDown = useCallback((event: ReactMouseEvent, nodeId: string) => {
         event.stopPropagation();
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false']),video,audio,button") && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+            document.activeElement.blur();
+        }
         // Capture already selected the node; this only starts dragging, with a fallback selection if capture did not run.
         const nextSelected = pendingSelectionRef.current ?? selectNodeByEvent(event, nodeId).nextSelected;
         pendingSelectionRef.current = null;
@@ -1846,8 +1851,8 @@ function InfiniteCanvasPage() {
     );
 
     const ignoreCanvasClipboard = useCallback((event: ClipboardEvent) => {
-        const target = event.target instanceof Element ? event.target : null;
-        return event.defaultPrevented || !projectLoaded || generationHistoryOpen || Boolean(audioCropNode) || Boolean(target?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]"));
+        const target = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+        return event.defaultPrevented || !projectLoaded || generationHistoryOpen || Boolean(audioCropNode) || Boolean(target?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-shortcuts-ignore],.ant-modal"));
     }, [projectLoaded, generationHistoryOpen, audioCropNode]);
 
     const copyToSystemClipboard = useCallback((event: ClipboardEvent) => {
@@ -1859,19 +1864,28 @@ function InfiniteCanvasPage() {
 
     const pasteSystemClipboard = useCallback((event: ClipboardEvent) => {
         if (ignoreCanvasClipboard(event)) return;
+        pasteSeqRef.current += 1;
         const files = pastedFiles(event.clipboardData);
         const audios = files.filter(isAudioFile);
-        if (audios.length) {
+        const videos = files.filter((item) => !isAudioFile(item) && (item.type.startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv)$/i.test(item.name)));
+        const images = files.filter((item) => !isAudioFile(item) && !videos.includes(item) && (item.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|svg|avif|heic|heif)$/i.test(item.name)));
+        if (audios.length || videos.length || images.length) {
             event.preventDefault();
             const center = getCanvasCenter();
-            audios.forEach((audio, index) => void createAudioFileNode(audio, { x: center.x + index * 40, y: center.y + index * 40 }));
-            return;
-        }
-        const file = files.find((item) => item.type.startsWith("image/"));
-        if (file) {
-            event.preventDefault();
-            void createImageFileNode(file, getCanvasCenter());
-            message.success(t("canvas.projectPage.clipboardImageAdded"));
+            let offset = 0;
+            for (const audio of audios) {
+                void createAudioFileNode(audio, { x: center.x + offset * 40, y: center.y + offset * 40 });
+                offset += 1;
+            }
+            for (const video of videos) {
+                void createVideoFileNode(video, { x: center.x + offset * 40, y: center.y + offset * 40 }).catch(() => message.error("粘贴视频保存失败"));
+                offset += 1;
+            }
+            if (images.length) {
+                void Promise.all(images.map((image, index) => createImageFileNode(image, { x: center.x + (offset + index) * 40, y: center.y + (offset + index) * 40 })))
+                    .then(() => message.success(t("canvas.projectPage.clipboardImageAdded")))
+                    .catch(() => message.error("粘贴图片保存失败"));
+            }
             return;
         }
         const text = event.clipboardData?.getData("text/plain") || "";
@@ -1881,16 +1895,37 @@ function InfiniteCanvasPage() {
             event.preventDefault();
             message.success(t("canvas.projectPage.clipboardTextAdded"));
         }
-    }, [ignoreCanvasClipboard, createAudioFileNode, createImageFileNode, createTextNodeFromClipboard, getCanvasCenter, message, pasteCopiedNodes, t]);
+    }, [ignoreCanvasClipboard, createAudioFileNode, createImageFileNode, createVideoFileNode, createTextNodeFromClipboard, getCanvasCenter, message, pasteCopiedNodes, t]);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
             if (generationHistoryOpen || audioCropNode) return;
-            const target = event.target instanceof Element ? event.target : null;
-            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]")) return;
-
+            const target = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
+            const isEditableOrModal = Boolean(target?.closest("input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-shortcuts-ignore],.ant-modal"));
+            if (!isEditableOrModal && isModifierShortcut && !event.altKey && !event.shiftKey && key === "v") {
+                const before = pasteSeqRef.current;
+                // Keep native paste primary (do not call preventDefault); only rescue clipboard images if macOS Edge drops the paste event.
+                window.setTimeout(() => {
+                    if (pasteSeqRef.current !== before || !projectLoaded || !navigator.clipboard?.read) return;
+                    void readClipboardImages()
+                        .then((blobs) => {
+                            if (!blobs.length || pasteSeqRef.current !== before) return;
+                            const center = getCanvasCenter();
+                            return Promise.all(
+                                blobs.map((blob, index) => {
+                                    const ext = (blob.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+                                    const file = blob instanceof File ? blob : new File([blob], `clipboard-${Date.now()}-${index + 1}.${ext}`, { type: blob.type || "image/png" });
+                                    return createImageFileNode(file, { x: center.x + index * 40, y: center.y + index * 40 });
+                                }),
+                            ).then(() => message.success(t("canvas.projectPage.clipboardImageAdded")));
+                        })
+                        .catch(() => {});
+                }, 120);
+                return;
+            }
+            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]")) return;
 
             if (isModifierShortcut && !event.altKey && key === "z") {
                 event.preventDefault();
@@ -1958,7 +1993,7 @@ function InfiniteCanvasPage() {
         window.addEventListener("copy", copyToSystemClipboard);
         window.addEventListener("paste", pasteSystemClipboard);
         return () => { window.removeEventListener("keydown", handleKeyDown); window.removeEventListener("copy", copyToSystemClipboard); window.removeEventListener("paste", pasteSystemClipboard); };
-    }, [audioCropNode, generationHistoryOpen, copyToSystemClipboard, deleteConnection, deleteNodes, groupSelection, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas, ungroupSelection]);
+    }, [audioCropNode, generationHistoryOpen, copyToSystemClipboard, createImageFileNode, deleteConnection, deleteNodes, getCanvasCenter, groupSelection, message, pasteSystemClipboard, projectLoaded, redoCanvas, selectedConnectionId, setConnecting, t, undoCanvas, ungroupSelection]);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {

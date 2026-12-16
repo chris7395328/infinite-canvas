@@ -8,7 +8,8 @@ import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { isImeComposing } from "@/lib/keyboard-event";
 import { canvasEditorText } from "@/lib/canvas/canvas-editor-text";
-import { useThemeStore } from "@/stores/use-theme-store";
+import { appendAtHighlightedNodes, atHighlightStyle, cleanupEmptyAtHighlight, syncAtHighlights } from "@/lib/canvas/at-mention-highlight";
+import { useThemeStore, type ThemeMode } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 
 type Props = {
@@ -32,7 +33,8 @@ type Token =
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
 export function CanvasPromptChipInput({ value, references, onChange, className, style, placeholder }: Props) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const themeName = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[themeName];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
     // Track the last value emitted to the parent. An identical focused value is this component's own echo,
@@ -63,15 +65,15 @@ export function CanvasPromptChipInput({ value, references, onChange, className, 
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
-                editor.append(document.createTextNode(token.value));
+                appendAtHighlightedNodes(editor, token.value, themeName);
                 return;
             }
             const reference = referenceByLabel.get(token.label);
-            if (reference) editor.append(createReferenceChip(reference, theme, setImagePreview));
-            else editor.append(document.createTextNode(token.label));
+            if (reference) editor.append(createReferenceChip(reference, theme, themeName, setImagePreview));
+            else appendAtHighlightedNodes(editor, token.label, themeName);
         });
         lastEmittedRef.current = value;
-    }, [tokens, referenceByLabel, theme, value]);
+    }, [tokens, referenceByLabel, theme, themeName, value]);
 
     const emit = (next: string) => {
         lastEmittedRef.current = next;
@@ -81,6 +83,7 @@ export function CanvasPromptChipInput({ value, references, onChange, className, 
     const syncFromEditor = () => {
         const editor = editorRef.current;
         if (!editor) return;
+        syncAtHighlights(editor, themeName);
         emit(serializeEditor(editor));
         syncMention();
     };
@@ -105,7 +108,7 @@ export function CanvasPromptChipInput({ value, references, onChange, className, 
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(reference, theme, setImagePreview);
+        const chip = createReferenceChip(reference, theme, themeName, setImagePreview);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -267,7 +270,7 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     );
 }
 
-function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], themeName: ThemeMode, onImagePreview: (url: string) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.refLabel = reference.label;
@@ -284,8 +287,9 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
             onImagePreview(reference.previewUrl || "");
         });
     } else {
-        wrapper.className = "mx-px inline-flex h-6 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle";
-        Object.assign(wrapper.style, { background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text } as CSSProperties);
+        wrapper.className = "mx-px inline-flex h-6 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1.5 text-xs font-semibold leading-none align-middle";
+        const colors = atHighlightStyle(themeName);
+        Object.assign(wrapper.style, { background: colors.background, borderColor: colors.borderColor, color: colors.color } as CSSProperties);
         wrapper.title = reference.text || reference.title;
         const text = document.createElement("span");
         text.className = "block truncate";
@@ -308,6 +312,7 @@ function removeActiveMention() {
     if (!match) return;
     range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - 1));
     range.deleteContents();
+    cleanupEmptyAtHighlight(selection, range);
 }
 
 // Chips are atomic contentEditable="false" blocks and are removed as a unit with adjacent Backspace/Delete presses.

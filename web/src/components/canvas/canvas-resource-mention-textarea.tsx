@@ -4,8 +4,9 @@ import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { atHighlightStyle, splitAtMentions } from "@/lib/canvas/at-mention-highlight";
 import { isImeComposing } from "@/lib/keyboard-event";
-import { useThemeStore } from "@/stores/use-theme-store";
+import { useThemeStore, type ThemeMode } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 
 type MentionState = {
@@ -22,7 +23,8 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "val
 };
 
 export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Props>(function CanvasResourceMentionTextarea({ value, references, onChange, onKeyDown, className, containerClassName, style, highlightLabels = true, ...props }, forwardedRef) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const themeName = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[themeName];
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
@@ -83,7 +85,8 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         setHasSelection(Boolean(textarea && textarea.selectionStart !== textarea.selectionEnd));
     };
 
-    const showOverlay = Boolean(activeLabels.length && !hasSelection);
+    const hasAtMention = highlightLabels && value.includes("@");
+    const showOverlay = Boolean((activeLabels.length || hasAtMention) && !hasSelection);
     const mergedStyle = {
         ...(style || {}),
         color: showOverlay ? "transparent" : style?.color,
@@ -98,7 +101,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         <div className={`relative h-full w-full ${containerClassName || ""}`}>
             {showOverlay ? (
                 <div ref={overlayRef} className={`${className || ""} pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words`} style={{ ...style, color: theme.node.text }}>
-                    <MentionHighlightText value={value || props.placeholder?.toString() || ""} labels={activeLabels} placeholder={!value} />
+                    <MentionHighlightText value={value || props.placeholder?.toString() || ""} labels={activeLabels} themeName={themeName} placeholder={!value} />
                 </div>
             ) : null}
             <textarea
@@ -188,19 +191,31 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     );
 });
 
-function MentionHighlightText({ value, labels, placeholder }: { value: string; labels: string[]; placeholder: boolean }) {
+function MentionHighlightText({ value, labels, themeName, placeholder }: { value: string; labels: string[]; themeName: ThemeMode; placeholder: boolean }) {
     if (placeholder) return <span className="opacity-45">{value}</span>;
-    if (!labels.length) return <>{value}</>;
+    const colors = atHighlightStyle(themeName);
+    const highlightStyle: CSSProperties = { color: colors.color, backgroundColor: colors.background };
+    const renderAtSegments = (text: string, prefix: string) =>
+        splitAtMentions(text).map((segment, index) =>
+            segment.highlight ? (
+                <span key={`${prefix}-${index}`} className="rounded" style={highlightStyle}>
+                    {segment.text}
+                </span>
+            ) : (
+                <span key={`${prefix}-${index}`}>{segment.text}</span>
+            ),
+        );
+    if (!labels.length) return <>{renderAtSegments(value, "at")}</>;
     const pattern = new RegExp(`(${labels.map(escapeRegExp).join("|")})`, "g");
     return (
         <>
             {value.split(pattern).map((part, index) =>
                 labels.includes(part) ? (
-                    <span key={`${part}-${index}`} className="rounded-md bg-[#2f80ff]/16 px-1 py-0.5 font-medium text-[#2f80ff] ring-1 ring-[#2f80ff]/24">
+                    <span key={`${part}-${index}`} className="rounded" style={highlightStyle}>
                         {part}
                     </span>
                 ) : (
-                    <span key={`${part}-${index}`}>{part}</span>
+                    <span key={`${part}-${index}`}>{renderAtSegments(part, `p${index}`)}</span>
                 ),
             )}
         </>
