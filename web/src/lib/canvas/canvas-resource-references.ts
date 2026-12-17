@@ -2,7 +2,8 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import i18n from "@/i18n";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
-import { imageToDataUrl } from "@/services/image-storage";
+import { cachedImageUrlFor, imageToDataUrl, isImageStorageKey, previewUrlFor } from "@/services/image-storage";
+import { cachedMediaUrlFor, isMediaStorageKey, videoPosterUrlFor } from "@/services/file-storage";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 export type CanvasResourceKind = "image" | "video" | "audio" | "text";
@@ -13,7 +14,9 @@ export type CanvasResourceReference = {
     kind: CanvasResourceKind;
     label: string;
     title: string;
+    storageKey?: string;
     previewUrl?: string;
+    posterUrl?: string;
     text?: string;
     active: boolean;
 };
@@ -105,6 +108,16 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
         const resource = getNodeDefinition(node.type)?.resource?.(node);
         const index = counts[kind]++;
         const label = labelForKind(kind, index);
+        const storageKey = node.metadata?.storageKey;
+        const rawContent = node.metadata?.content;
+        const safeImageUrl = (value?: string) => (value && !isImageStorageKey(value) ? value : undefined);
+        const safeMediaUrl = (value?: string) => (value && !isMediaStorageKey(value) ? value : undefined);
+        const previewUrl =
+            kind === "image"
+                ? previewUrlFor(storageKey) || cachedImageUrlFor(storageKey) || safeImageUrl(rawContent) || safeImageUrl(resource?.url)
+                : kind === "video" || kind === "audio"
+                  ? cachedMediaUrlFor(storageKey) || safeMediaUrl(rawContent) || safeMediaUrl(resource?.url)
+                  : rawContent || resource?.url;
         return [
             {
                 id: node.id,
@@ -112,7 +125,9 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 kind,
                 label,
                 title: node.title || label,
-                previewUrl: node.metadata?.content || resource?.url,
+                storageKey,
+                previewUrl,
+                posterUrl: kind === "video" ? videoPosterUrlFor(storageKey) : undefined,
                 text: resourceText(node),
                 active,
             },

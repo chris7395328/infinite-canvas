@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Play, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { atHighlightStyle, splitAtMentions } from "@/lib/canvas/at-mention-highlight";
 import { formatBytes } from "@/lib/image-utils";
 import { audioWaveform } from "@/lib/audio-editing";
-import { pickImageSource } from "@/lib/image-thumbnail";
-import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision } from "@/services/image-storage";
+import { needsOriginalImage } from "@/lib/image-thumbnail";
+import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
+import { ensureVideoPoster, getVideoPosterRevision, isMediaStorageKey, openMediaUrl, subscribeVideoPosters, videoPosterUrlFor } from "@/services/file-storage";
+import { activateCanvasVideo, deactivateCanvasVideo, getVideoPlaybackPoolRevision, isCanvasVideoActive, setCanvasVideoPlaying, subscribeVideoPlaybackPool } from "@/lib/canvas/video-playback-pool";
 import { loadCanvasAudio } from "@/services/audio-editing";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
@@ -735,21 +737,153 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
 
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
-    if (!node.metadata?.content)
+    const content = node.metadata?.content;
+    const storageKey = node.metadata?.storageKey;
+    const durationMs = node.metadata?.durationMs;
+    const isLocal = Boolean(storageKey);
+    useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
+    useSyncExternalStore(subscribeVideoPlaybackPool, getVideoPlaybackPoolRevision);
+    const active = isLocal && isCanvasVideoActive(node.id);
+    const posterUrl = isLocal ? videoPosterUrlFor(storageKey) : undefined;
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const [playerUrl, setPlayerUrl] = useState("");
+
+    useEffect(() => {
+        if (isLocal && content && !posterUrl) void ensureVideoPoster(storageKey);
+    }, [isLocal, content, posterUrl, storageKey]);
+
+    useEffect(() => {
+        return () => deactivateCanvasVideo(node.id);
+    }, [node.id, storageKey]);
+
+    useEffect(() => {
+        if (!active || !storageKey) {
+            setPlayerUrl("");
+            return;
+        }
+        let alive = true;
+        let handle: { url: string; release: () => void } | null = null;
+        void openMediaUrl(storageKey).then((opened) => {
+            if (!alive) {
+                opened?.release();
+                return;
+            }
+            handle = opened;
+            setPlayerUrl(opened?.url || "");
+        });
+        return () => {
+            alive = false;
+            const element = videoRef.current;
+            if (element) {
+                element.pause();
+                element.removeAttribute("src");
+                element.load();
+            }
+            setPlayerUrl("");
+            handle?.release();
+        };
+    }, [active, storageKey]);
+
+    useEffect(() => {
+        const element = videoRef.current;
+        if (!element || !active || !playerUrl) return;
+        void element.play().catch(() => {});
+    }, [active, playerUrl]);
+
+    if (!content)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
                 <Video className="size-7 opacity-35" />
                 <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             </div>
         );
-    return <video src={node.metadata.content} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+
+    if (!isLocal) {
+        const remoteSrc = isMediaStorageKey(content) ? undefined : content;
+        return <video src={remoteSrc} controls preload="metadata" className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+    }
+
+    if (active && playerUrl) {
+        return (
+            <video
+                ref={videoRef}
+                key={playerUrl}
+                src={playerUrl}
+                poster={posterUrl}
+                controls
+                autoPlay
+                preload="metadata"
+                onPlay={() => setCanvasVideoPlaying(node.id, true)}
+                onPause={() => setCanvasVideoPlaying(node.id, false)}
+                onEnded={() => setCanvasVideoPlaying(node.id, false)}
+                className="h-full w-full rounded-[18px] bg-black object-contain"
+                data-canvas-video={node.id}
+                data-canvas-no-zoom
+            />
+        );
+    }
+
+    return (
+        <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-[18px] bg-black">
+            {posterUrl ? (
+                <img src={posterUrl} alt={node.title} draggable={false} onDragStart={(event) => event.preventDefault()} className="pointer-events-none h-full w-full select-none object-contain" />
+            ) : (
+                <Video className="size-10 text-white/35" />
+            )}
+            <button
+                type="button"
+                aria-label="播放视频"
+                disabled={active}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    activateCanvasVideo(node.id, storageKey);
+                }}
+                className="absolute flex size-12 items-center justify-center rounded-full bg-black/55 text-white shadow-lg backdrop-blur-sm transition hover:scale-105 hover:bg-black/75 disabled:opacity-75"
+                data-canvas-no-zoom
+            >
+                {active ? <span className="size-5 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Play className="ml-0.5 size-5 fill-current" />}
+            </button>
+            {durationMs ? <span className="pointer-events-none absolute bottom-2.5 right-2.5 rounded bg-black/65 px-1.5 py-0.5 text-[11px] font-medium text-white">{(durationMs / 1000).toFixed(1)}s</span> : null}
+        </div>
+    );
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const { content, storageKey, audioPeaks } = node.metadata || {};
     const waveformRef = useRef<HTMLDivElement>(null);
+    const audioRef = useRef<HTMLAudioElement>(null);
+    const [audioUrl, setAudioUrl] = useState("");
     const [preview, setPreview] = useState<{ content: string; peaks: number[] }>();
+    useEffect(() => {
+        if (!storageKey || !content) {
+            setAudioUrl("");
+            return;
+        }
+        let alive = true;
+        let handle: { url: string; release: () => void } | null = null;
+        void openMediaUrl(storageKey).then((opened) => {
+            if (!alive) {
+                opened?.release();
+                return;
+            }
+            handle = opened;
+            setAudioUrl(opened?.url || "");
+        });
+        return () => {
+            alive = false;
+            const element = audioRef.current;
+            if (element) {
+                element.pause();
+                element.removeAttribute("src");
+                element.load();
+            }
+            setAudioUrl("");
+            handle?.release();
+        };
+    }, [storageKey, content]);
     useEffect(() => {
         const element = waveformRef.current;
         if (!element || !content || audioPeaks) return;
@@ -779,14 +913,60 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
             </div>
         );
     const peaks = audioPeaks || (preview?.content === content ? preview.peaks : undefined);
+    const resolvedSrc = storageKey ? audioUrl || undefined : isMediaStorageKey(content) ? undefined : content;
     return (
         <div className="flex h-full w-full flex-col justify-center gap-2 px-4" style={{ color: theme.node.text }}>
             <div ref={waveformRef} className="flex h-9 w-full items-center" style={{ color: theme.node.muted }}>
                 {peaks?.length ? <AudioWaveform peaks={peaks} className="h-full w-full" /> : <div className="h-px w-full opacity-30" style={{ background: theme.node.muted }} />}
             </div>
-            <audio src={content} controls preload="metadata" className="h-10 w-full" data-canvas-no-zoom onMouseDown={(event) => event.stopPropagation()} />
+            <audio ref={audioRef} src={resolvedSrc} controls preload="metadata" className="h-10 w-full" data-canvas-no-zoom onMouseDown={(event) => event.stopPropagation()} />
         </div>
     );
+}
+
+function useCanvasImageSource({
+    storageKey,
+    content,
+    mimeType,
+    naturalWidth,
+    naturalHeight,
+    renderedWidth,
+    renderedHeight,
+    scale,
+}: {
+    storageKey?: string;
+    content?: string;
+    mimeType?: string;
+    naturalWidth?: number;
+    naturalHeight?: number;
+    renderedWidth: number;
+    renderedHeight: number;
+    scale: number;
+}) {
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const isGif = mimeType === "image/gif";
+    const preview = storageKey && !isGif ? previewUrlFor(storageKey) : undefined;
+    const cachedOriginal = storageKey ? cachedImageUrlFor(storageKey) : undefined;
+    const previewChecked = isImagePreviewChecked(storageKey);
+    const wantOriginal = Boolean(
+        storageKey &&
+            content &&
+            (isGif ||
+                (previewChecked && !preview) ||
+                (Boolean(preview) && needsOriginalImage({ naturalWidth, naturalHeight, renderedWidth, renderedHeight, scale }))),
+    );
+
+    useEffect(() => {
+        if (!storageKey || !content) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        if (!isGif && !preview && !previewChecked) void ensureImagePreview(storageKey);
+        if (wantOriginal && !cachedOriginal) void resolveImageUrl(storageKey);
+    }, [storageKey, content, isGif, preview, previewChecked, wantOriginal, cachedOriginal]);
+
+    if (!content) return undefined;
+    if (!storageKey) return isImageStorageKey(content) ? undefined : content;
+    if (wantOriginal) return cachedOriginal || preview;
+    return preview || cachedOriginal;
 }
 
 function ImageContent({
@@ -814,25 +994,22 @@ function ImageContent({
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
     const primaryContent = primaryImage?.content || node.metadata?.content;
-    const primaryPreviewUrl = (primaryImage?.mimeType || node.metadata?.mimeType) === "image/gif" ? undefined : previewUrlFor(primaryImage?.storageKey || node.metadata?.storageKey);
-    const primarySource = primaryContent
-        ? pickImageSource({
-              previewUrl: primaryPreviewUrl,
-              originalUrl: primaryContent,
-              naturalWidth: primaryImage?.naturalWidth || node.metadata?.naturalWidth,
-              naturalHeight: primaryImage?.naturalHeight || node.metadata?.naturalHeight,
-              renderedWidth: node.width,
-              renderedHeight: node.height,
-              scale,
-          })
-        : undefined;
+    const primarySource = useCanvasImageSource({
+        storageKey: primaryImage?.storageKey || node.metadata?.storageKey,
+        content: primaryContent,
+        mimeType: primaryImage?.mimeType || node.metadata?.mimeType,
+        naturalWidth: primaryImage?.naturalWidth || node.metadata?.naturalWidth,
+        naturalHeight: primaryImage?.naturalHeight || node.metadata?.naturalHeight,
+        renderedWidth: node.width,
+        renderedHeight: node.height,
+        scale,
+    });
 
     return (
         <BatchFrame batchCount={batchCount} batchExpanded={batchExpanded}>
@@ -843,13 +1020,17 @@ function ImageContent({
                 : null}
             <div className="h-full w-full overflow-hidden rounded-3xl">
                 {primaryContent ? (
-                    <img
-                        src={primarySource}
-                        alt={node.title}
-                        draggable={false}
-                        onDragStart={(event) => event.preventDefault()}
-                        className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
-                    />
+                    primarySource ? (
+                        <img
+                            src={primarySource}
+                            alt={node.title}
+                            draggable={false}
+                            onDragStart={(event) => event.preventDefault()}
+                            className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
+                        />
+                    ) : (
+                        <div className="h-full w-full" style={{ background: theme.node.fill }} />
+                    )
                 ) : (
                     <ImageSlotStatus image={primaryImage} />
                 )}
@@ -885,7 +1066,6 @@ function ImageContent({
 function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, onDuplicate, onDownload, onRetry, onDelete }: { node: CanvasNodeData; image: CanvasNodeImage; index: number; scale: number; onView: () => void; onSetPrimary: () => void; onDuplicate: () => void; onDownload: () => void; onRetry: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const count = node.metadata?.images?.length || 0;
     const columns = Math.min(count, 4);
     const rows = Math.ceil(count / columns);
@@ -895,17 +1075,16 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
     const row = Math.floor(slot / columns);
     const x = column * (node.width + 18);
     const y = (row - rows + 1) * (node.height + 18);
-    const source = image.content
-        ? pickImageSource({
-              previewUrl: image.mimeType === "image/gif" ? undefined : previewUrlFor(image.storageKey),
-              originalUrl: image.content,
-              naturalWidth: image.naturalWidth,
-              naturalHeight: image.naturalHeight,
-              renderedWidth: node.width,
-              renderedHeight: node.height,
-              scale,
-          })
-        : undefined;
+    const source = useCanvasImageSource({
+        storageKey: image.storageKey,
+        content: image.content,
+        mimeType: image.mimeType,
+        naturalWidth: image.naturalWidth,
+        naturalHeight: image.naturalHeight,
+        renderedWidth: node.width,
+        renderedHeight: node.height,
+        scale,
+    });
 
     return (
         <div
@@ -932,7 +1111,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
+            {image.content ? source ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <div className="h-full w-full" style={{ background: theme.node.fill }} /> : <ImageSlotStatus image={image} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>

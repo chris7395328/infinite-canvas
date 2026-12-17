@@ -12,8 +12,8 @@ import { cn } from "@/lib/utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { PromptDetailDialog } from "@/pages/prompts/components/prompt-detail-dialog";
 import { fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
-import { uploadMediaFile } from "@/services/file-storage";
-import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision, uploadImage } from "@/services/image-storage";
+import { ensureVideoPoster, getVideoPosterRevision, subscribeVideoPosters, uploadMediaFile, videoPosterUrlFor } from "@/services/file-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
@@ -279,7 +279,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                         title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}
                                     >
                                         <span className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-md">
-                                            {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} className="size-full object-cover" /> : <Icon className="size-6 opacity-60" />}
+                                            {isImage ? <SidePanelImageThumb node={node} iconClassName="size-6" /> : <Icon className="size-6 opacity-60" />}
                                             {selectMode ? (
                                                 <span className="absolute left-1 top-1">
                                                     <CheckMark checked={isChecked} theme={theme} />
@@ -323,7 +323,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                     <button type="button" onClick={() => (selectMode ? toggleChecked(node.id) : activateNode(node))} className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")} title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}>
                                         {selectMode ? <CheckMark checked={isChecked} theme={theme} /> : null}
                                         <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
-                                            {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
+                                            {isImage ? <SidePanelImageThumb node={node} iconClassName="size-5" /> : <Icon className="size-5 opacity-60" />}
                                         </span>
                                         <span className="min-w-0 flex-1 space-y-0.5">
                                             <span className="block truncate text-sm font-medium leading-snug">{node.title || getNodeDefinition(node.type)?.title || t("canvas.node.untitled")}</span>
@@ -535,13 +535,42 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
     );
 }
 
+function SidePanelImageThumb({ node, iconClassName }: { node: CanvasNodeData; iconClassName: string }) {
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const storageKey = node.metadata?.storageKey;
+    const content = node.metadata?.content;
+    const preview = previewUrlFor(storageKey);
+    const cached = cachedImageUrlFor(storageKey);
+    const checked = isImagePreviewChecked(storageKey);
+    useEffect(() => {
+        if (!storageKey) return;
+        if (!preview && !checked) void ensureImagePreview(storageKey);
+        else if (checked && !preview && !cached) void resolveImageUrl(storageKey);
+    }, [storageKey, preview, checked, cached]);
+    const src = storageKey ? preview || cached : isImageStorageKey(content) ? undefined : content;
+    return src ? <img src={src} alt={node.title} className="size-full object-cover" /> : <ImageIcon className={`${iconClassName} opacity-60`} />;
+}
+
 function AssetCover({ asset }: { asset: Asset }) {
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
+    const videoStorageKey = asset.kind === "video" ? asset.data.storageKey : undefined;
+    const videoPoster = videoPosterUrlFor(videoStorageKey);
+    const imageStorageKey = asset.kind === "image" ? asset.data.storageKey : undefined;
+    const imagePreview = previewUrlFor(imageStorageKey);
+    useEffect(() => {
+        if (videoStorageKey && !asset.coverUrl && !videoPoster) void ensureVideoPoster(videoStorageKey);
+        if (imageStorageKey && !imagePreview) void ensureImagePreview(imageStorageKey);
+    }, [videoStorageKey, asset.coverUrl, videoPoster, imageStorageKey, imagePreview]);
     if (asset.kind === "text") return <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{asset.data.content}</div>;
     if (asset.kind === "video") {
         if (asset.coverUrl) return <img src={asset.coverUrl} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
+        if (videoPoster) return <img src={videoPoster} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
+        if (videoStorageKey) return <div className="grid size-full place-items-center bg-black/80 text-white/55"><Video className="size-6" /></div>;
         return <video src={`${asset.data.url}#t=0.1`} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
     }
-    return <img src={asset.coverUrl || asset.data.dataUrl} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
+    const imageSrc = imagePreview || (isImageStorageKey(asset.coverUrl) ? "" : asset.coverUrl) || cachedImageUrlFor(imageStorageKey) || (isImageStorageKey(asset.data.dataUrl) ? "" : asset.data.dataUrl);
+    return imageSrc ? <img src={imageSrc} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <div className="grid size-full place-items-center opacity-50"><ImageIcon className="size-6" /></div>;
 }
 
 // ---------------------------------------------------------------------------

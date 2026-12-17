@@ -21,6 +21,8 @@ const imageLogStore = localforage.createInstance({ name: "infinite-canvas", stor
 const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
 const objectUrls = new Map<string, string>();
 const previewUrls = new Map<string, string>();
+const previewReady = new Set<string>();
+const pendingPreviews = new Set<string>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
 let previewQueue: Promise<unknown> = Promise.resolve();
@@ -142,6 +144,34 @@ function throwIfAborted(signal?: AbortSignal) {
     if (signal?.aborted) throw abortReason(signal);
 }
 
+export function isImageStorageKey(value?: string) {
+    return Boolean(value && value.startsWith("image:"));
+}
+
+export async function storedImageKeys() {
+    if (typeof store.keys === "function") return new Set(await store.keys());
+    const keys = new Set<string>();
+    await store.iterate((_, key) => {
+        keys.add(key);
+    });
+    return keys;
+}
+
+export function cachedImageUrlFor(storageKey?: string) {
+    return storageKey ? objectUrls.get(storageKey) : undefined;
+}
+
+export function releaseAllImageUrls(keepKeys?: ReadonlySet<string>) {
+    let changed = false;
+    for (const [key, url] of Array.from(objectUrls.entries())) {
+        if (keepKeys?.has(key)) continue;
+        URL.revokeObjectURL(url);
+        objectUrls.delete(key);
+        changed = true;
+    }
+    if (changed) notifyPreviewListeners();
+}
+
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
@@ -150,6 +180,7 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!blob) return fallback;
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
+    notifyPreviewListeners();
     return url;
 }
 
@@ -160,6 +191,10 @@ export async function getImageBlob(storageKey: string) {
 // 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出和 WebDAV 同步。
 export function previewUrlFor(storageKey?: string) {
     return storageKey ? previewUrls.get(storageKey) : undefined;
+}
+
+export function isImagePreviewChecked(storageKey?: string) {
+    return Boolean(storageKey && previewReady.has(storageKey));
 }
 
 // 缩略图在后台补，生成完成后再让用到它的界面重渲染一次。
@@ -174,47 +209,71 @@ export function getImagePreviewRevision() {
     return previewRevision;
 }
 
+export function notifyImageSources() {
+    notifyPreviewListeners();
+}
+
+function notifyPreviewListeners() {
+    previewRevision += 1;
+    previewListeners.forEach((listener) => listener());
+}
+
 export async function ensureImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;
     const cached = previewUrls.get(storageKey);
     if (cached) return cached;
+    if (previewReady.has(storageKey)) return undefined;
     const stored = await previewStore.getItem<StoredImagePreview>(storageKey).catch(() => null);
-    if (stored?.version === IMAGE_PREVIEW_VERSION) return stored.blob ? cacheImagePreview(storageKey, stored.blob) : undefined;
+    if (stored?.version === IMAGE_PREVIEW_VERSION) {
+        previewReady.add(storageKey);
+        if (stored.blob) return cacheImagePreview(storageKey, stored.blob);
+        notifyPreviewListeners();
+        return undefined;
+    }
     queueImagePreview(storageKey);
     return undefined;
 }
 
 // 缩略图生成排成一队，避免一次打开大量图片时同时解码。
 function queueImagePreview(storageKey: string) {
+    if (pendingPreviews.has(storageKey) || previewUrls.has(storageKey)) return;
+    pendingPreviews.add(storageKey);
     previewQueue = previewQueue
         .then(async () => {
             const original = await getImageBlob(storageKey);
             if (original) await storeImagePreview(storageKey, original);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+            pendingPreviews.delete(storageKey);
+        });
 }
 
 async function storeImagePreview(storageKey: string, original: Blob) {
     const preview = await createImageThumbnail(original).catch(() => undefined);
     await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
-    return preview ? cacheImagePreview(storageKey, preview) : undefined;
+    previewReady.add(storageKey);
+    if (preview) return cacheImagePreview(storageKey, preview);
+    notifyPreviewListeners();
+    return undefined;
 }
 
 function cacheImagePreview(storageKey: string, preview: Blob) {
+    const previous = previewUrls.get(storageKey);
+    if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
-    previewRevision += 1;
-    previewListeners.forEach((listener) => listener());
+    notifyPreviewListeners();
     return url;
 }
 
 async function deleteImagePreview(storageKey: string) {
+    previewReady.delete(storageKey);
     const url = previewUrls.get(storageKey);
     if (url) {
         URL.revokeObjectURL(url);
         previewUrls.delete(storageKey);
-        previewRevision += 1;
-        previewListeners.forEach((listener) => listener());
+        notifyPreviewListeners();
     }
     await previewStore.removeItem(storageKey).catch(() => undefined);
 }
@@ -223,13 +282,22 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
     await store.setItem(storageKey, blob);
     await deleteImagePreview(storageKey);
     await storeImagePreview(storageKey, blob);
+    const previous = objectUrls.get(storageKey);
+    if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
+    notifyPreviewListeners();
     return url;
 }
 
 export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }, options?: ImageReadOptions) {
-    const url = image.dataUrl || (await resolveImageUrl(image.storageKey, image.url || ""));
+    if (image.dataUrl?.startsWith("data:")) return image.dataUrl;
+    if (image.storageKey) {
+        const blob = await getImageBlob(image.storageKey);
+        if (blob) return blobToDataUrl(blob);
+    }
+    const fallback = isImageStorageKey(image.dataUrl) ? "" : image.dataUrl || (isImageStorageKey(image.url) ? "" : image.url || "");
+    const url = fallback || (await resolveImageUrl(image.storageKey, ""));
     if (!url || url.startsWith("data:")) return url;
     return blobToDataUrl(await fetchImageBlob(url, options));
 }

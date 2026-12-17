@@ -12,14 +12,26 @@ type ImageSourceChoice = {
     previewMaxEdge?: number;
 };
 
+export function needsOriginalImage({
+    naturalWidth,
+    naturalHeight,
+    renderedWidth,
+    renderedHeight,
+    scale,
+    devicePixelRatio = globalThis.devicePixelRatio || 1,
+    previewMaxEdge = CANVAS_IMAGE_PREVIEW_MAX_EDGE,
+}: Omit<ImageSourceChoice, "previewUrl" | "originalUrl">) {
+    const naturalLongEdge = Math.max(naturalWidth || 0, naturalHeight || 0);
+    const previewLongEdge = naturalLongEdge > 0 ? Math.min(previewMaxEdge, naturalLongEdge) : previewMaxEdge;
+    const requiredLongEdge = Math.max(renderedWidth, renderedHeight) * scale * devicePixelRatio;
+    return requiredLongEdge > previewLongEdge;
+}
+
 // Small previews keep panning cheap, but they look soft once the node is magnified.
 // Use the original only when the on-screen size actually needs more pixels than the preview holds.
 export function pickImageSource({ previewUrl, originalUrl, naturalWidth, naturalHeight, renderedWidth, renderedHeight, scale, devicePixelRatio = globalThis.devicePixelRatio || 1, previewMaxEdge = CANVAS_IMAGE_PREVIEW_MAX_EDGE }: ImageSourceChoice) {
     if (!previewUrl) return originalUrl;
-    const naturalLongEdge = Math.max(naturalWidth || 0, naturalHeight || 0);
-    const previewLongEdge = naturalLongEdge > 0 ? Math.min(previewMaxEdge, naturalLongEdge) : previewMaxEdge;
-    const requiredLongEdge = Math.max(renderedWidth, renderedHeight) * scale * devicePixelRatio;
-    return requiredLongEdge > previewLongEdge ? originalUrl : previewUrl;
+    return needsOriginalImage({ naturalWidth, naturalHeight, renderedWidth, renderedHeight, scale, devicePixelRatio, previewMaxEdge }) ? originalUrl : previewUrl;
 }
 
 export function getThumbnailDimensions(width: number, height: number, maxEdge = CANVAS_IMAGE_PREVIEW_MAX_EDGE) {

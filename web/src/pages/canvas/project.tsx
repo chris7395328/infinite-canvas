@@ -18,8 +18,9 @@ import { resolveModelChannel } from "@/stores/use-config-store";
 import { CanvasAudioInputsContext, audioReferencesFromInputs } from "@/components/canvas/canvas-audio-inputs";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, resolveModelRequestConfig, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { ensureImagePreview, getImageBlob, uploadImage } from "@/services/image-storage";
-import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImageBlob, isImageStorageKey, notifyImageSources, previewUrlFor, releaseAllImageUrls, resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { ensureVideoPoster, getMediaBlob, isMediaStorageKey, openMediaUrl, releaseAllMediaUrls, resolveMediaUrl, subscribeVideoPosters, uploadMediaFile, videoPosterUrlFor, type UploadedFile } from "@/services/file-storage";
+import { activeCanvasVideoStorageKeys, releaseAllCanvasVideos, releaseIdleCanvasVideos } from "@/lib/canvas/video-playback-pool";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
@@ -933,7 +934,15 @@ function InfiniteCanvasPage() {
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
-    const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
+    const previewBatchImage = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId) : undefined;
+    const previewContent = previewImageId ? previewBatchImage?.content : previewNode?.metadata?.content;
+    const previewStorageKey = previewImageId ? previewBatchImage?.storageKey : previewNode?.metadata?.storageKey;
+    const cropImageSrc = useResolvedImageTarget(cropNode?.metadata?.storageKey, cropNode?.metadata?.content);
+    const maskEditImageSrc = useResolvedImageTarget(maskEditNode?.metadata?.storageKey, maskEditNode?.metadata?.content);
+    const splitImageSrc = useResolvedImageTarget(splitNode?.metadata?.storageKey, splitNode?.metadata?.content);
+    const upscaleImageSrc = useResolvedImageTarget(upscaleNode?.metadata?.storageKey, upscaleNode?.metadata?.content);
+    const angleImageSrc = useResolvedImageTarget(angleNode?.metadata?.storageKey, angleNode?.metadata?.content);
+    const previewImageSrc = useResolvedImageTarget(previewStorageKey, previewContent);
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
     const canGroupSelection = canGroupSelectedNodes(selectedNodeIds, nodes);
@@ -2207,25 +2216,65 @@ function InfiniteCanvasPage() {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyNodeConfigPatch(node, patch) : node)));
     }, []);
 
-    const downloadNodeImage = useCallback((node: CanvasNodeData) => {
+    useEffect(() => {
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === "hidden") {
+                releaseIdleCanvasVideos();
+                const keepMedia = assetStoreProtectedKeys();
+                for (const key of activeCanvasVideoStorageKeys()) keepMedia.add(key);
+                releaseAllMediaUrls(keepMedia);
+                releaseAllImageUrls(assetStoreProtectedKeys());
+            } else {
+                notifyImageSources();
+            }
+        };
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+        return () => {
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
+            releaseAllCanvasVideos();
+            const keep = assetStoreProtectedKeys();
+            releaseAllMediaUrls(keep);
+            releaseAllImageUrls(keep);
+        };
+    }, [projectId]);
+
+    const downloadNodeImage = useCallback(async (node: CanvasNodeData) => {
         if ((node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content) return;
-        saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? videoExtension(node.metadata.mimeType) : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content, node.metadata.mimeType)}`);
+        const filename = `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? videoExtension(node.metadata.mimeType) : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content, node.metadata.mimeType)}`;
+        if (node.metadata.storageKey) {
+            const blob = node.type === CanvasNodeType.Image ? await getImageBlob(node.metadata.storageKey) : await getMediaBlob(node.metadata.storageKey);
+            if (blob) return saveAs(blob, filename);
+        }
+        if (!isImageStorageKey(node.metadata.content) && !isMediaStorageKey(node.metadata.content)) saveAs(node.metadata.content, filename);
     }, []);
 
-    const downloadBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
+    const downloadBatchImage = useCallback(async (node: CanvasNodeData, imageId: string) => {
         const image = node.metadata?.images?.find((item) => item.id === imageId);
         if (!image?.content) return;
-        saveAs(image.content, `canvas-image-${node.id}-${image.id}.${imageExtension(image.content, image.mimeType)}`);
+        const filename = `canvas-image-${node.id}-${image.id}.${imageExtension(image.content, image.mimeType)}`;
+        if (image.storageKey) {
+            const blob = await getImageBlob(image.storageKey);
+            if (blob) return saveAs(blob, filename);
+        }
+        if (!isImageStorageKey(image.content)) saveAs(image.content, filename);
     }, []);
 
     const captureVideoNodeFrame = useCallback(
         async (nodeId: string, position: VideoFramePosition) => {
             setContextMenu(null);
             const node = nodesRef.current.find((item) => item.id === nodeId);
-            const video = Array.from(containerRef.current!.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]")).find((item) => item.dataset.canvasVideo === nodeId);
-            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content || !video) return message.error(t("canvas.videoFrames.failed"));
+            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content) return message.error(t("canvas.videoFrames.failed"));
+            const video = Array.from(containerRef.current?.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]") || []).find((item) => item.dataset.canvasVideo === nodeId);
+            const currentTime = video?.currentTime || 0;
+            let opened: { url: string; release: () => void } | null = null;
             try {
-                const image = await uploadImage(await captureVideoFrame(node.metadata.content, position, video.currentTime));
+                const source = node.metadata.storageKey
+                    ? ((opened = await openMediaUrl(node.metadata.storageKey))?.url || "")
+                    : isMediaStorageKey(node.metadata.content)
+                      ? ""
+                      : node.metadata.content;
+                if (!source) return message.error(t("canvas.videoFrames.failed"));
+                const image = await uploadImage(await captureVideoFrame(source, position, currentTime));
                 const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
                 const x = node.position.x + node.width + 96;
@@ -2247,6 +2296,8 @@ function InfiniteCanvasPage() {
                 message.success(t("canvas.videoFrames.captured"));
             } catch {
                 message.error(t("canvas.videoFrames.failed"));
+            } finally {
+                opened?.release();
             }
         },
         [message, t],
@@ -2263,24 +2314,28 @@ function InfiniteCanvasPage() {
             }
             if (node.type === CanvasNodeType.Video) {
                 if (!node.metadata?.content) return message.error(t("canvas.projectPage.noVideoToSave"));
+                const url = node.metadata.storageKey ? await resolveMediaUrl(node.metadata.storageKey, "") : isMediaStorageKey(node.metadata.content) ? "" : node.metadata.content;
+                if (!url) return message.error(t("canvas.projectPage.noVideoToSave"));
                 addAsset({
                     kind: "video",
                     title: node.metadata?.prompt?.slice(0, 24) || t("canvas.projectPage.canvasVideo"),
                     coverUrl: "",
                     tags: [],
                     source: "Canvas",
-                    data: { url: node.metadata.content, storageKey: node.metadata.storageKey, width: node.width, height: node.height, bytes: node.metadata.bytes || 0, mimeType: node.metadata.mimeType || "video/mp4" },
+                    data: { url, storageKey: node.metadata.storageKey, width: node.width, height: node.height, bytes: node.metadata.bytes || 0, mimeType: node.metadata.mimeType || "video/mp4" },
                     metadata: { source: "canvas", nodeId: node.id, prompt: node.metadata?.prompt },
                 });
                 message.success(t("common.addedToAssets"));
                 return;
             }
             if (!node.metadata?.content) return message.error(t("canvas.projectPage.noImageToSave"));
-            const dataUrl = node.metadata.storageKey ? "" : node.metadata.content;
+            const resolvedImage = node.metadata.storageKey ? await resolveImageUrl(node.metadata.storageKey, "") : isImageStorageKey(node.metadata.content) ? "" : node.metadata.content;
+            if (!resolvedImage) return message.error(t("canvas.projectPage.noImageToSave"));
+            const dataUrl = node.metadata.storageKey ? "" : resolvedImage;
             addAsset({
                 kind: "image",
                 title: node.metadata?.prompt?.slice(0, 24) || t("canvas.projectPage.canvasImage"),
-                coverUrl: node.metadata.content,
+                coverUrl: resolvedImage,
                 tags: [],
                 source: "Canvas",
                 data: {
@@ -2339,7 +2394,9 @@ function InfiniteCanvasPage() {
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
         if (!node.metadata?.content) return;
-        const cropped = await cropDataUrl(node.metadata.content, crop);
+        const source = node.metadata.storageKey ? await resolveImageUrl(node.metadata.storageKey, "") : isImageStorageKey(node.metadata.content) ? "" : node.metadata.content;
+        if (!source) return;
+        const cropped = await cropDataUrl(source, crop);
         const image = await uploadImage(cropped);
         const width = Math.min(node.width, Math.max(220, image.width));
         const childId = nanoid();
@@ -2366,7 +2423,9 @@ function InfiniteCanvasPage() {
         async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
             if (!node.metadata?.content) return;
             setSplitNodeId(null);
-            const pieces = await splitDataUrl(node.metadata.content, params);
+            const source = node.metadata.storageKey ? await resolveImageUrl(node.metadata.storageKey, "") : isImageStorageKey(node.metadata.content) ? "" : node.metadata.content;
+            if (!source) return;
+            const pieces = await splitDataUrl(source, params);
             const gap = 16;
             const cellWidth = node.width / params.columns;
             const cellHeight = node.height / params.rows;
@@ -2477,7 +2536,9 @@ function InfiniteCanvasPage() {
     const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams) => {
         if (!node.metadata?.content) return;
         setUpscaleNodeId(null);
-        const upscaled = await upscaleDataUrl(node.metadata.content, params);
+        const source = node.metadata.storageKey ? await resolveImageUrl(node.metadata.storageKey, "") : isImageStorageKey(node.metadata.content) ? "" : node.metadata.content;
+        if (!source) return;
+        const upscaled = await upscaleDataUrl(source, params);
         const image = await uploadImage(upscaled);
         const size = fitNodeSize(image.width, image.height);
         const childId = nanoid();
@@ -3684,13 +3745,14 @@ function InfiniteCanvasPage() {
     );
 
     const hoverPreviewNode = hoverPreviewNodeId ? nodeById.get(hoverPreviewNodeId) || null : null;
+    const hoverPreviewResolved = useHoverPreviewSource(hoverPreviewNode);
     const hoverPreviewMedia =
-        hoverPreviewNode && (hoverPreviewNode.type === CanvasNodeType.Image || hoverPreviewNode.type === CanvasNodeType.Video) && hoverPreviewNode.metadata?.content
+        hoverPreviewNode && hoverPreviewResolved
             ? {
-                  video: hoverPreviewNode.type === CanvasNodeType.Video,
-                  src: hoverPreviewNode.metadata.content,
-                  width: hoverPreviewNode.metadata.naturalWidth || hoverPreviewNode.width,
-                  height: hoverPreviewNode.metadata.naturalHeight || hoverPreviewNode.height,
+                  video: hoverPreviewResolved.video,
+                  src: hoverPreviewResolved.src,
+                  width: hoverPreviewNode.metadata?.naturalWidth || hoverPreviewNode.width,
+                  height: hoverPreviewNode.metadata?.naturalHeight || hoverPreviewNode.height,
               }
             : null;
     const showHoverPreview = Boolean(hoverPreviewMedia);
@@ -3988,24 +4050,24 @@ function InfiniteCanvasPage() {
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />
 
-                {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}
+                {cropNode && cropImageSrc ? <CanvasNodeCropDialog dataUrl={cropImageSrc} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode, crop)} /> : null}
                 {audioCropNode?.metadata?.content ? <CanvasAudioCropDialog key={audioCropNode.id + ":" + audioCropNode.metadata.content} content={audioCropNode.metadata.content} storageKey={audioCropNode.metadata.storageKey} title={audioCropNode.title} onClose={() => setAudioCropNodeId(null)} onConfirm={(audio, start, end) => cropAudioNode(audioCropNode, audio, start, end)} /> : null}
 
-                {maskEditNode?.metadata?.content ? (
-                    <CanvasNodeMaskEditDialog dataUrl={maskEditNode.metadata.content} open={Boolean(maskEditNode)} allowMarkup={supportsGptMarkup(buildGenerationConfig(effectiveConfig, maskEditNode, "image").model) && !resolveModelScript(effectiveConfig, buildGenerationConfig(effectiveConfig, maskEditNode, "image").model)} onClose={() => setMaskEditNodeId(null)} onConfirm={(payload) => void maskEditImageNode(maskEditNode!, payload)} />
+                {maskEditNode && maskEditImageSrc ? (
+                    <CanvasNodeMaskEditDialog dataUrl={maskEditImageSrc} open={Boolean(maskEditNode)} allowMarkup={supportsGptMarkup(buildGenerationConfig(effectiveConfig, maskEditNode, "image").model) && !resolveModelScript(effectiveConfig, buildGenerationConfig(effectiveConfig, maskEditNode, "image").model)} onClose={() => setMaskEditNodeId(null)} onConfirm={(payload) => void maskEditImageNode(maskEditNode, payload)} />
                 ) : null}
 
-                {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => void splitImageNode(splitNode!, params)} /> : null}
+                {splitNode && splitImageSrc ? <CanvasNodeSplitDialog dataUrl={splitImageSrc} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => void splitImageNode(splitNode, params)} /> : null}
 
-                {upscaleNode?.metadata?.content ? (
-                    <CanvasNodeUpscaleDialog dataUrl={upscaleNode.metadata.content} open={Boolean(upscaleNode)} onClose={() => setUpscaleNodeId(null)} onConfirm={(params) => void upscaleImageNode(upscaleNode!, params)} />
+                {upscaleNode && upscaleImageSrc ? (
+                    <CanvasNodeUpscaleDialog dataUrl={upscaleImageSrc} open={Boolean(upscaleNode)} onClose={() => setUpscaleNodeId(null)} onConfirm={(params) => void upscaleImageNode(upscaleNode, params)} />
                 ) : null}
 
                 <Modal title={t("canvas.projectPage.superResolve")} open={Boolean(superResolveNode?.metadata?.content)} centered footer={null} onCancel={() => setSuperResolveNodeId(null)}>
                     <div className="py-8 text-center text-base font-medium">{t("canvas.projectPage.notImplemented")}</div>
                 </Modal>
 
-                {angleNode?.metadata?.content ? <CanvasNodeAngleDialog dataUrl={angleNode.metadata.content} open={Boolean(angleNode)} onClose={() => setAngleNodeId(null)} onConfirm={(params) => void generateAngleNode(angleNode!, params)} /> : null}
+                {angleNode && angleImageSrc ? <CanvasNodeAngleDialog dataUrl={angleImageSrc} open={Boolean(angleNode)} onClose={() => setAngleNodeId(null)} onConfirm={(params) => void generateAngleNode(angleNode, params)} /> : null}
 
                 <Modal
                     title={t("canvas.projectPage.imageDetails")}
@@ -4016,7 +4078,7 @@ function InfiniteCanvasPage() {
                     width="auto"
                     styles={{ body: { padding: 0, display: "flex", justifyContent: "center", alignItems: "center", maxHeight: "80vh" } }}
                 >
-                    {previewContent ? <img src={previewContent} alt={previewNode?.title || t("assets.kinds.image")} style={{ maxWidth: "100%", maxHeight: "80vh", objectFit: "contain" }} /> : null}
+                    {previewImageSrc ? <img src={previewImageSrc} alt={previewNode?.title || t("assets.kinds.image")} style={{ maxWidth: "100%", maxHeight: "80vh", objectFit: "contain" }} /> : null}
                 </Modal>
 
                 <Modal
@@ -4041,4 +4103,97 @@ function InfiniteCanvasPage() {
             </section>
         </main>
     );
+}
+
+function assetStoreProtectedKeys() {
+    const keys = new Set<string>();
+    for (const asset of useAssetStore.getState().assets) {
+        if (asset.kind !== "text" && asset.data.storageKey) keys.add(asset.data.storageKey);
+    }
+    return keys;
+}
+
+function useResolvedImageTarget(storageKey?: string, content?: string) {
+    const [url, setUrl] = useState("");
+    useEffect(() => {
+        setUrl("");
+        if (!content) return;
+        if (!storageKey) {
+            if (!isImageStorageKey(content)) setUrl(content);
+            return;
+        }
+        let alive = true;
+        void resolveImageUrl(storageKey, isImageStorageKey(content) ? "" : content).then((resolved) => {
+            if (alive) setUrl(resolved);
+        });
+        return () => {
+            alive = false;
+        };
+    }, [storageKey, content]);
+    if (!content) return "";
+    if (!storageKey) return isImageStorageKey(content) ? "" : content;
+    return url || cachedImageUrlFor(storageKey) || "";
+}
+
+function useHoverPreviewSource(node: CanvasNodeData | null) {
+    const [resolved, setResolved] = useState<{ key: string; video: boolean; src: string } | null>(null);
+    const kind = node?.type;
+    const content = node?.metadata?.content;
+    const storageKey = node?.metadata?.storageKey;
+    const key = node ? `${node.id}:${storageKey || content || ""}` : "";
+
+    useEffect(() => {
+        if (!node || !content || (kind !== CanvasNodeType.Image && kind !== CanvasNodeType.Video)) {
+            setResolved(null);
+            return;
+        }
+        let alive = true;
+        if (kind === CanvasNodeType.Video) {
+            if (storageKey) {
+                const cachedPoster = videoPosterUrlFor(storageKey);
+                if (cachedPoster) {
+                    setResolved({ key, video: false, src: cachedPoster });
+                    return;
+                }
+                const unsubscribe = subscribeVideoPosters(() => {
+                    const poster = videoPosterUrlFor(storageKey);
+                    if (alive && poster) setResolved({ key, video: false, src: poster });
+                });
+                void ensureVideoPoster(storageKey).then((poster) => {
+                    if (alive && poster) setResolved({ key, video: false, src: poster });
+                });
+                return () => {
+                    alive = false;
+                    unsubscribe();
+                };
+            }
+            if (!isMediaStorageKey(content)) setResolved({ key, video: true, src: content });
+            return () => { alive = false; };
+        }
+        if (storageKey) {
+            const immediate = (node.metadata?.mimeType === "image/gif" ? undefined : previewUrlFor(storageKey)) || cachedImageUrlFor(storageKey);
+            if (immediate) {
+                setResolved({ key, video: false, src: immediate });
+                return;
+            }
+            void (async () => {
+                const preview = node.metadata?.mimeType === "image/gif" ? undefined : await ensureImagePreview(storageKey);
+                const src = preview || (await resolveImageUrl(storageKey, ""));
+                if (alive && src) setResolved({ key, video: false, src });
+            })();
+            return () => { alive = false; };
+        }
+        if (!isImageStorageKey(content)) setResolved({ key, video: false, src: content });
+        return () => { alive = false; };
+    }, [node, kind, content, storageKey, key]);
+
+    if (!node || !content || (kind !== CanvasNodeType.Image && kind !== CanvasNodeType.Video)) return null;
+    if (resolved?.key === key) return { video: resolved.video, src: resolved.src };
+    if (kind === CanvasNodeType.Video) {
+        const poster = storageKey ? videoPosterUrlFor(storageKey) : undefined;
+        if (poster) return { video: false, src: poster };
+        return !storageKey && !isMediaStorageKey(content) ? { video: true, src: content } : null;
+    }
+    const imageSrc = storageKey ? (node.metadata?.mimeType === "image/gif" ? undefined : previewUrlFor(storageKey)) || cachedImageUrlFor(storageKey) : isImageStorageKey(content) ? undefined : content;
+    return imageSrc ? { video: false, src: imageSrc } : null;
 }

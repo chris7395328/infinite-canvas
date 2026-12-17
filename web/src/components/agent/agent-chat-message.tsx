@@ -8,6 +8,8 @@ import i18n from "@/i18n";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useAgentStore, type AgentCanvasReference, type AgentPendingApproval, type AgentSkillReference } from "@/stores/use-agent-store";
+import { cachedImageUrlFor, isImageStorageKey, previewUrlFor } from "@/services/image-storage";
+import { cachedMediaUrlFor, isMediaStorageKey } from "@/services/file-storage";
 import { resolveAgentMessageAssetUrl, revealAgentLocalFile } from "@/services/api/canvas-agent";
 import { AgentCanvasReferencePreview, canvasReferenceIcon, canvasReferenceKindLabel } from "./agent-canvas-reference-preview";
 import { agentInlineTokenClass, agentInlineTokenIconClass, agentInlineTokenMediaClass, agentReferenceMarker, parseAgentInlineTokens } from "./agent-chat-inline-tokens";
@@ -159,7 +161,14 @@ function AgentCanvasMention({ reference, theme }: { reference: AgentCanvasRefere
     const node = useAgentStore((state) => state.canvasContext?.snapshot.nodes.find((item) => item.id === reference.nodeId));
     const endpoint = useAgentStore((state) => state.url);
     const token = useAgentStore((state) => state.token);
-    const previewUrl = resolveAgentMessageAssetUrl(endpoint, token, reference.previewUrl || node?.metadata?.content || "");
+    const rawNodeContent = node?.metadata?.content;
+    const nodeFallbackUrl =
+        reference.kind === "image"
+            ? previewUrlFor(node?.metadata?.storageKey) || cachedImageUrlFor(node?.metadata?.storageKey) || (!isImageStorageKey(rawNodeContent) ? rawNodeContent : "")
+            : reference.kind === "video" || reference.kind === "audio"
+              ? cachedMediaUrlFor(node?.metadata?.storageKey) || (!isMediaStorageKey(rawNodeContent) ? rawNodeContent : "")
+              : rawNodeContent || "";
+    const previewUrl = resolveAgentMessageAssetUrl(endpoint, token, reference.previewUrl || nodeFallbackUrl || "");
     const previewText = reference.text || node?.metadata?.content || node?.metadata?.prompt;
     const Icon = canvasReferenceIcon(reference.kind);
     return (

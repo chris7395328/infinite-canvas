@@ -3,8 +3,8 @@ import { isSeedance25AssetsScript, seedanceSeriesCapabilities } from "@/lib/scri
 import { tencentVodCapabilities } from "@/lib/tencent-vod";
 import { imageFileExtension } from "@/lib/gpt-image";
 import i18n from "@/i18n";
-import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { resolveMediaUrl } from "@/services/file-storage";
+import { resolveImageUrl, storedImageKeys, uploadImage } from "@/services/image-storage";
+import { storedMediaKeys } from "@/services/file-storage";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
@@ -84,33 +84,28 @@ export function markNodesWithDeletedStorageKeys(nodes: CanvasNodeData[], deleted
 }
 
 export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
+    const [mediaKeys, imageKeys] = await Promise.all([storedMediaKeys(), storedImageKeys()]);
     return Promise.all(
         nodes.map(async (node) => {
             const metadata = node.metadata;
             const content = metadata?.content;
             if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) {
-                const resolved = await resolveMediaUrl(metadata.storageKey, "");
-                if (!resolved) return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
-                return { ...node, metadata: { ...metadata, content: resolved } };
+                if (!mediaKeys.has(metadata.storageKey)) return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
+                return { ...node, metadata: { ...metadata, content: metadata.storageKey } };
             }
             if (node.type !== CanvasNodeType.Image || !metadata || (!content && !metadata.storageKey && !metadata.images?.length)) return node;
-            const images = await Promise.all(
-                (metadata.images || []).map(async (image) => {
-                    if (!image.storageKey) return image;
-                    const resolved = await resolveImageUrl(image.storageKey, "");
-                    if (!resolved) return { ...image, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
-                    void ensureImagePreview(image.storageKey);
-                    return { ...image, content: resolved };
-                }),
-            );
+            const images = (metadata.images || []).map((image) => {
+                if (!image.storageKey) return image;
+                if (!imageKeys.has(image.storageKey)) return { ...image, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
+                return { ...image, content: image.storageKey };
+            });
             if (metadata.storageKey) {
-                const resolved = await resolveImageUrl(metadata.storageKey, "");
-                if (!resolved) {
+                if (!imageKeys.has(metadata.storageKey)) {
                     if (images.length > 1) return { ...node, metadata: { ...metadata, content: "", images } };
                     return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR, ...(images.length ? { images } : {}) } };
                 }
-                void ensureImagePreview(metadata.storageKey);
-                return { ...node, metadata: { ...metadata, content: resolved, ...(images.length ? { images } : {}) } };
+
+                return { ...node, metadata: { ...metadata, content: metadata.storageKey, ...(images.length ? { images } : {}) } };
             }
             if (images.length) return { ...node, metadata: { ...metadata, images } };
             if (!content?.startsWith("data:image/")) return node;

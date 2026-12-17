@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { useParams } from "react-router-dom";
 import { App, Checkbox, DatePicker, Empty, Modal, Pagination, Spin } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
@@ -14,8 +14,8 @@ import { collectExistingGenerationResources, preserveNodeResources } from "@/ser
 import { downloadGenerationResources, generationResourcePayload, generationResourceUrl } from "@/services/generation-resource-files";
 import { backgroundTasks, forgetBackgroundTask, type BackgroundTask } from "@/services/api/background-tasks";
 import { recoverBackgroundResult } from "@/services/background-task-recovery";
-import { ensureImagePreview, previewUrlFor, resolveImageUrl } from "@/services/image-storage";
-import { resolveMediaUrl } from "@/services/file-storage";
+import { ensureImagePreview, getImageBlob, getImagePreviewRevision, isImagePreviewChecked, previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
+import { ensureVideoPoster, getVideoPosterRevision, openMediaUrl, resolveMediaUrl, subscribeVideoPosters, videoPosterUrlFor } from "@/services/file-storage";
 import type { InsertAssetPayload } from "./asset-picker-modal";
 
 const labels = { image: "图片", video: "视频", audio: "音频", text: "文字" };
@@ -197,8 +197,15 @@ function HistoryMedia({ resource, active }: { resource: GenerationResource; acti
     const video = useRef<HTMLVideoElement>(null);
     const [visible, setVisible] = useState(false);
     const [url, setUrl] = useState("");
+    const [hoverVideoUrl, setHoverVideoUrl] = useState("");
     const [failed, setFailed] = useState(false);
     const Icon = icons[resource.kind];
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
+    const videoPoster = resource.kind === "video" ? videoPosterUrlFor(resource.storageKey) : undefined;
+    const imagePreview = resource.kind === "image" && resource.mimeType !== "image/gif" ? previewUrlFor(resource.storageKey) : undefined;
+    const imagePreviewChecked = resource.kind === "image" && isImagePreviewChecked(resource.storageKey);
+
     useEffect(() => {
         const element = host.current;
         if (!element) return;
@@ -206,44 +213,163 @@ function HistoryMedia({ resource, active }: { resource: GenerationResource; acti
         observer.observe(element);
         return () => observer.disconnect();
     }, []);
+
     useEffect(() => {
-        if (!visible || resource.kind === "text" || resource.kind === "audio") return;
+        if (!visible || resource.kind !== "video" || !resource.storageKey || videoPoster) return;
+        void ensureVideoPoster(resource.storageKey);
+    }, [visible, resource.kind, resource.storageKey, videoPoster]);
+
+    useEffect(() => {
+        if (!visible || resource.kind !== "video" || !active) {
+            setHoverVideoUrl("");
+            return;
+        }
         let alive = true;
+        let handle: { url: string; release: () => void } | null = null;
         void (async () => {
-            if (resource.kind === "image" && resource.storageKey) await ensureImagePreview(resource.storageKey);
-            const value = resource.kind === "image" && resource.mimeType !== "image/gif" && previewUrlFor(resource.storageKey) || await generationResourceUrl(resource);
+            if (resource.storageKey) {
+                const opened = await openMediaUrl(resource.storageKey);
+                if (!alive) {
+                    opened?.release();
+                    return;
+                }
+                if (!opened) {
+                    setFailed(true);
+                    return;
+                }
+                handle = opened;
+                setHoverVideoUrl(opened.url);
+                return;
+            }
+            const value = await generationResourceUrl(resource);
+            if (alive) setHoverVideoUrl(value);
+        })().catch(() => { if (alive) setFailed(true); });
+        return () => {
+            alive = false;
+            const element = video.current;
+            if (element) {
+                element.pause();
+                element.removeAttribute("src");
+                element.load();
+            }
+            setHoverVideoUrl("");
+            handle?.release();
+        };
+    }, [visible, active, resource]);
+
+    useEffect(() => {
+        if (!visible || resource.kind !== "image") return;
+        if (resource.storageKey && resource.mimeType !== "image/gif") {
+            if (imagePreview) {
+                setUrl(imagePreview);
+                return;
+            }
+            if (!imagePreviewChecked) {
+                void ensureImagePreview(resource.storageKey);
+                return;
+            }
+        }
+        let alive = true;
+        let objectUrl = "";
+        void (async () => {
+            if (resource.storageKey) {
+                const blob = await getImageBlob(resource.storageKey);
+                if (!alive) return;
+                if (!blob) {
+                    setFailed(true);
+                    return;
+                }
+                objectUrl = URL.createObjectURL(blob);
+                setUrl(objectUrl);
+                return;
+            }
+            const value = await generationResourceUrl(resource);
             if (alive) setUrl(value);
         })().catch(() => { if (alive) setFailed(true); });
-        return () => { alive = false; };
-    }, [visible, resource]);
+        return () => {
+            alive = false;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [visible, resource, imagePreview, imagePreviewChecked]);
+
     useEffect(() => {
         const element = video.current;
-        if (!element) return;
-        if (active) void element.play().catch(() => {});
-        else { element.pause(); if (element.readyState >= 1) { try { element.currentTime = 0; } catch { /* Non-seekable media can still be downloaded. */ } } }
+        if (!element || !active || !hoverVideoUrl) return;
+        void element.play().catch(() => {});
         return () => element.pause();
-    }, [active, url]);
+    }, [active, hoverVideoUrl]);
+
+    const displayImageUrl = resource.kind === "image" ? (imagePreview || url) : "";
+
     return <div ref={host} className="flex size-full items-center justify-center overflow-hidden">
-        {url && !failed ? resource.kind === "video" ? <video ref={video} src={url} muted loop playsInline preload="metadata" onError={() => setFailed(true)} className="size-full object-cover" /> : <img src={url} alt={resource.title} loading="lazy" onError={() => setFailed(true)} className="size-full object-cover" /> : resource.kind === "text" ? <p className="line-clamp-6 p-4 text-xs leading-6 opacity-70">{resource.content}</p> : <div className="flex flex-col items-center gap-2 px-3 text-center opacity-50"><Icon className="size-8" /><span className="line-clamp-2 text-xs">{failed ? "预览不可用，点击查看详情" : resource.kind === "audio" ? resource.title : "正在载入"}</span></div>}
+        {resource.kind === "video" && !failed ? (
+            active && hoverVideoUrl ? (
+                <video ref={video} src={hoverVideoUrl} poster={videoPoster} muted loop autoPlay playsInline preload="metadata" onError={() => setFailed(true)} className="size-full object-cover" />
+            ) : videoPoster ? (
+                <img src={videoPoster} alt={resource.title} loading="lazy" className="size-full object-cover" />
+            ) : (
+                <div className="flex flex-col items-center gap-2 px-3 text-center opacity-50"><Icon className="size-8" /><span className="line-clamp-2 text-xs">{resource.title}</span></div>
+            )
+        ) : resource.kind === "image" && displayImageUrl && !failed ? (
+            <img src={displayImageUrl} alt={resource.title} loading="lazy" onError={() => setFailed(true)} className="size-full object-cover" />
+        ) : resource.kind === "text" ? (
+            <p className="line-clamp-6 p-4 text-xs leading-6 opacity-70">{resource.content}</p>
+        ) : (
+            <div className="flex flex-col items-center gap-2 px-3 text-center opacity-50"><Icon className="size-8" /><span className="line-clamp-2 text-xs">{failed ? "预览不可用，点击查看详情" : resource.kind === "audio" ? resource.title : "正在载入"}</span></div>
+        )}
     </div>;
 }
 
 function HistoryDetail({ resource, busy, onClose, onPrevious, onNext, onInsert, onDownload, onRemove }: { resource?: GenerationResource; busy: boolean; onClose: () => void; onPrevious?: () => void; onNext?: () => void; onInsert: () => void; onDownload: () => void; onRemove: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const copyText = useCopyText();
+    const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
     const [url, setUrl] = useState("");
     const [error, setError] = useState("");
     useEffect(() => {
         setUrl(""); setError("");
         if (!resource || resource.kind === "text") return;
         let alive = true;
-        void generationResourceUrl(resource).then((value) => { if (alive) setUrl(value); }).catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : "素材读取失败"); });
-        return () => { alive = false; };
+        let release: (() => void) | null = null;
+        void (async () => {
+            if (resource.storageKey && resource.kind === "image") {
+                const blob = await getImageBlob(resource.storageKey);
+                if (!alive) return;
+                if (!blob) throw new Error("素材文件缺失，无法预览或添加；未触发重新生成。");
+                const objectUrl = URL.createObjectURL(blob);
+                release = () => URL.revokeObjectURL(objectUrl);
+                setUrl(objectUrl);
+                return;
+            }
+            if (resource.storageKey && (resource.kind === "video" || resource.kind === "audio")) {
+                const opened = await openMediaUrl(resource.storageKey);
+                if (!alive) {
+                    opened?.release();
+                    return;
+                }
+                if (!opened) throw new Error("素材文件缺失，无法预览或添加；未触发重新生成。");
+                release = opened.release;
+                setUrl(opened.url);
+                return;
+            }
+            const value = await generationResourceUrl(resource);
+            if (alive) setUrl(value);
+        })().catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : "素材读取失败"); });
+        return () => {
+            alive = false;
+            const element = mediaRef.current;
+            if (element) {
+                element.pause();
+                element.removeAttribute("src");
+                element.load();
+            }
+            release?.();
+        };
     }, [resource]);
     return <Modal open={Boolean(resource)} onCancel={onClose} title={null} footer={null} closable={false} centered destroyOnHidden zIndex={1100} width="min(1680px, calc(100vw - 32px))" styles={{ container: { padding: 0, borderRadius: 22, overflow: "hidden", background: theme.node.panel, color: theme.node.text }, body: { padding: 0 } }}>
         {resource ? <div className="flex flex-col overflow-auto md:flex-row" style={{ height: "min(90dvh, 1040px)" }} data-canvas-no-zoom>
             <div className="relative flex min-h-64 min-w-0 flex-1 items-center justify-center overflow-hidden p-3" style={{ background: theme.canvas.background }}>
-                {error ? <p role="alert" className="p-6 text-sm">{error}</p> : resource.kind === "text" ? <pre className="max-h-full w-full overflow-auto whitespace-pre-wrap p-6 text-sm leading-7">{resource.content}</pre> : !url ? <Spin /> : resource.kind === "image" ? <img src={url} alt={resource.title} className="max-h-full w-full object-contain" /> : resource.kind === "video" ? <video key={resource.id} src={url} controls playsInline className="max-h-full w-full" onError={() => setError("视频无法在此浏览器预览，可尝试下载原文件；未重新生成。")} /> : <div className="w-full max-w-lg px-5"><Music2 className="mx-auto mb-8 size-16 opacity-40" /><audio key={resource.id} src={url} controls className="w-full" onError={() => setError("音频预览失败，可尝试下载原文件。")} /></div>}
+                {error ? <p role="alert" className="p-6 text-sm">{error}</p> : resource.kind === "text" ? <pre className="max-h-full w-full overflow-auto whitespace-pre-wrap p-6 text-sm leading-7">{resource.content}</pre> : !url ? <Spin /> : resource.kind === "image" ? <img src={url} alt={resource.title} className="max-h-full w-full object-contain" /> : resource.kind === "video" ? <video ref={(el) => { mediaRef.current = el; }} key={resource.id} src={url} controls playsInline className="max-h-full w-full" onError={() => setError("视频无法在此浏览器预览，可尝试下载原文件；未重新生成。")} /> : <div className="w-full max-w-lg px-5"><Music2 className="mx-auto mb-8 size-16 opacity-40" /><audio ref={(el) => { mediaRef.current = el; }} key={resource.id} src={url} controls className="w-full" onError={() => setError("音频预览失败，可尝试下载原文件。")} /></div>}
                 {[{ label: "上一条", action: onPrevious, Icon: ChevronLeft, position: "left-3" }, { label: "下一条", action: onNext, Icon: ChevronRight, position: "right-3" }].map(({ label, action, Icon, position }) => <button key={label} type="button" disabled={!action} aria-label={label} onClick={action} className={`absolute top-1/2 ${position} -translate-y-1/2 rounded-full bg-black/50 p-2 text-white backdrop-blur disabled:invisible`}><Icon className="size-5" /></button>)}
             </div>
             <aside className="flex shrink-0 flex-col border-t p-6 md:w-[350px] md:border-l md:border-t-0 lg:w-[390px]" style={{ borderColor: theme.toolbar.border }}>
@@ -278,11 +404,27 @@ function HistoryDetail({ resource, busy, onClose, onPrevious, onNext, onInsert, 
 function HistoryReference({ reference, index }: { reference: string; index: number }) {
     const [url, setUrl] = useState("");
     const image = reference.startsWith("image:");
+    const media = /^(video:|audio:)/.test(reference);
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
+    const preview = image ? previewUrlFor(reference) : reference.startsWith("video:") ? videoPosterUrlFor(reference) : undefined;
     useEffect(() => {
-        let alive = true;
-        const resolve = image ? resolveImageUrl(reference) : /^(video:|audio:)/.test(reference) ? resolveMediaUrl(reference) : Promise.resolve(reference);
-        void resolve.then((value) => { if (alive) setUrl(value); }).catch(() => {});
-        return () => { alive = false; };
-    }, [reference, image]);
-    return <a href={url || undefined} target="_blank" rel="noreferrer" title={`参考素材${index + 1}`} className="flex size-14 items-center justify-center overflow-hidden rounded-lg border border-current/15 text-xs opacity-70">{image && url ? <img src={url} alt={`参考图${index + 1}`} className="size-full object-cover" /> : reference.startsWith("video:") ? <Video className="size-5" /> : reference.startsWith("audio:") ? <Music2 className="size-5" /> : <span>参考{index + 1}</span>}</a>;
+        if (image) {
+            if (!preview) void ensureImagePreview(reference);
+            return;
+        }
+        if (reference.startsWith("video:")) {
+            if (!preview) void ensureVideoPoster(reference);
+            return;
+        }
+        if (!media) setUrl(reference);
+    }, [reference, image, media, preview]);
+    const openReference = async (event: ReactMouseEvent<HTMLAnchorElement>) => {
+        if (!image && !media) return;
+        event.preventDefault();
+        const target = image ? await resolveImageUrl(reference) : await resolveMediaUrl(reference);
+        if (target) window.open(target, "_blank", "noopener,noreferrer");
+    };
+    const thumb = preview || (image ? url : "");
+    return <a href={(!image && !media && url) || undefined} target="_blank" rel="noreferrer" onClick={(event) => void openReference(event)} title={`参考素材${index + 1}`} className="flex size-14 items-center justify-center overflow-hidden rounded-lg border border-current/15 text-xs opacity-70">{thumb ? <img src={thumb} alt={`参考素材${index + 1}`} className="size-full object-cover" /> : reference.startsWith("video:") ? <Video className="size-5" /> : reference.startsWith("audio:") ? <Music2 className="size-5" /> : <span>参考{index + 1}</span>}</a>;
 }
