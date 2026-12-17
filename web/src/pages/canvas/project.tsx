@@ -17,7 +17,7 @@ import { geminiAudioCapabilities, resolveGeminiReferenceVoice } from "@/lib/gemi
 import { resolveModelChannel } from "@/stores/use-config-store";
 import { CanvasAudioInputsContext, audioReferencesFromInputs } from "@/components/canvas/canvas-audio-inputs";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { defaultConfig, resolveModelRequestConfig, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, isVolcengineSeedance25, resolveModelRequestConfig, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { cachedImageUrlFor, ensureImagePreview, getImageBlob, isImageStorageKey, notifyImageSources, previewUrlFor, releaseAllImageUrls, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { ensureVideoPoster, getMediaBlob, isMediaStorageKey, openMediaUrl, releaseAllMediaUrls, resolveMediaUrl, subscribeVideoPosters, uploadMediaFile, videoPosterUrlFor, type UploadedFile } from "@/services/file-storage";
 import { activeCanvasVideoStorageKeys, releaseAllCanvasVideos, releaseIdleCanvasVideos } from "@/lib/canvas/video-playback-pool";
@@ -389,8 +389,8 @@ function InfiniteCanvasPage() {
     }, []);
 
     const completeVideoNodeTask = useCallback(
-        async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = []) => {
-            const background = backgroundFor(nodeId, config);
+        async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], fallbackNode?: CanvasNodeData) => {
+            const background = backgroundFor(nodeId, config, undefined, fallbackNode);
             if (background.billing) background.billing.prompt = prompt;
             setNodes((prev) => prev.map((item) => item.id === nodeId ? { ...item, metadata: { ...item.metadata, generationCost: background.billing } } : item));
             const task = await createVideoGenerationTask(config, prompt, images, { signal, videos, audios, background });
@@ -399,6 +399,9 @@ function InfiniteCanvasPage() {
             }
             const result = await waitForVideoGenerationTask(config, task, { signal });
             const video = await storeGeneratedVideo(result);
+            if (config.proxyEnabled && !video.storageKey) {
+                throw new Error("视频已生成，但文件尚未成功保存到浏览器。后台结果仍保留，可点击查询原任务重试，未重新生成。");
+            }
             await recordReceivedGeneration(background.billing, video);
             setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...(result.draftTaskId && config.seedance.draft ? { seedanceDraftTaskId: result.draftTaskId } : {}), ...extra }) : item)));
         },
@@ -2864,7 +2867,7 @@ function InfiniteCanvasPage() {
             const runController = startGenerationRequest(nodeId, nodeId, nodeId);
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
-            const formalScriptVideo = mode === "video" && generationConfig.seedance.draft === false && Boolean(generationConfig.seedance.draftTaskId) && (isSeedanceDraftScript(resolveModelScript(generationConfig, generationConfig.model)) || resolveModelChannel(generationConfig, generationConfig.model).apiFormat === "tencent-vod");
+            const formalScriptVideo = mode === "video" && generationConfig.seedance.draft === false && Boolean(generationConfig.seedance.draftTaskId) && (isSeedanceDraftScript(resolveModelScript(generationConfig, generationConfig.model)) || resolveModelChannel(generationConfig, generationConfig.model).apiFormat === "tencent-vod" || resolveModelChannel(generationConfig, generationConfig.model).apiFormat === "volcengine" || isVolcengineSeedance25(generationConfig));
             const generationContext = formalScriptVideo ? { prompt, referenceImages: [], referenceVideos: [], referenceAudios: [], textCount: 0, imageCount: 0, videoCount: 0, audioCount: 0 } : await hydrateNodeGenerationContext(
                 buildNodeGenerationContext(generationSource?.id || nodeId, nodesRef.current, connectionsRef.current, isGeneratedNodeCopy ? generationSource?.metadata?.composerContent || generationSource?.metadata?.prompt || prompt : editingTextNode ? t("canvas.projectPage.editTextPrompt", { source: sourceTextContent, prompt }) : prompt, geminiAudioCapabilities(generationConfig.model)?.kind === "tts"),
             );
@@ -3084,7 +3087,7 @@ function InfiniteCanvasPage() {
                             watermark: generationConfig.videoWatermark,
                             videoMode: generationConfig.videoMode,
                             references: generationReferenceUrls(generationContext),
-                        }, generationContext.referenceVideos, generationContext.referenceAudios);
+                        }, generationContext.referenceVideos, generationContext.referenceAudios, videoNode);
                     } finally {
                         finishGenerationRequest(videoId, controller);
                     }
@@ -3427,7 +3430,7 @@ function InfiniteCanvasPage() {
                         generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark,
                         videoMode: generationConfig.videoMode,
-                    }, context?.referenceVideos || [], context?.referenceAudios || []);
+                    }, context?.referenceVideos || [], context?.referenceAudios || [], node);
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {

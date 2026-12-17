@@ -10,7 +10,7 @@ import { audioMetadata, imageMetadata, videoMetadata } from "@/lib/canvas/canvas
 import type { CanvasNodeData, CanvasNodeImage, CanvasNodeText } from "@/types/canvas";
 import { normalizeVideoResultBlob } from "@/lib/video-result-blob";
 import { recordReceivedGeneration } from "./generation-cost";
-import { isSeedanceDraftScript } from "@/lib/script-video-profile";
+import { isSeedanceDraftScript, isVolcengineSeedanceScript } from "@/lib/script-video-profile";
 
 async function recordRecoveredCost(task: BackgroundTask, saved: CanvasNodeData) {
     const result = task.itemId ? saved.metadata?.images?.find((item) => item.id === task.itemId) || saved.metadata?.texts?.find((item) => item.id === task.itemId) : saved.metadata;
@@ -51,10 +51,17 @@ export async function recoverBackgroundResult(task: BackgroundTask, node: Canvas
             const receipts = (await backgroundTasks(task.projectId, true)).filter((entry) => entry.nodeId === task.nodeId && entry.itemId === task.itemId && Boolean(entry.superseded) === Boolean(task.superseded) && (!task.billing || entry.billing?.id === task.billing.id));
             if (task.kind !== "plugin-video" || plugin.capability !== "video" || receipts.length !== 1) throw new Error("此脚本需专用结果解析（非单步视频任务）；后台结果仍保留，未运行脚本或重新生成。");
             const response = await waitBackgroundTask(task, signal);
-            const blob = await normalizeVideoResultBlob(await response.blob());
-            const draftTaskId = isSeedanceDraftScript(plugin.script) && task.snapshot.metadata?.seedanceDraft ? response.headers.get("x-canvas-upstream-id") : null;
-            if (isSeedanceDraftScript(plugin.script) && task.snapshot.metadata?.seedanceDraft && !draftTaskId) throw new Error("草稿文件已暂存，但后台未返回平台任务ID；请更新代理后再领取，未重新生成。");
-            pluginResult = draftTaskId ? { blob, draftTaskId } : blob;
+            const contentType = (response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+            if (isVolcengineSeedanceScript(plugin.script) && contentType === "application/json") {
+                const legacy = await response.json() as { video_url?: string; draft_task_id?: string; error?: string };
+                if (!legacy?.video_url) throw new Error(legacy?.error || "后台响应未包含视频地址；暂存结果未释放，未重新生成。");
+                pluginResult = { url: legacy.video_url, draftTaskId: legacy.draft_task_id, mimeType: /\.mov(?:\?|$)/i.test(legacy.video_url) ? "video/quicktime" : "video/mp4" };
+            } else {
+                const blob = await normalizeVideoResultBlob(await response.blob());
+                const draftTaskId = isSeedanceDraftScript(plugin.script) && task.snapshot.metadata?.seedanceDraft ? response.headers.get("x-canvas-upstream-id") : null;
+                if (isSeedanceDraftScript(plugin.script) && task.snapshot.metadata?.seedanceDraft && !draftTaskId) throw new Error("草稿文件已暂存，但后台未返回平台任务ID；请更新代理后再领取，未重新生成。");
+                pluginResult = draftTaskId ? { blob, draftTaskId } : blob;
+            }
         } else {
             const config = useConfigStore.getState().config;
             pluginResult = await runModelPlugin({ ...plugin, config: resolveModelRequestConfig(config, task.snapshot.metadata?.model || config.model), signal, background: { projectId: task.projectId, nodeId: task.nodeId, itemId: task.itemId, billing: task.billing, superseded: task.superseded, snapshot: () => node, replay: true } });
@@ -84,7 +91,8 @@ export async function recoverBackgroundResult(task: BackgroundTask, node: Canvas
         if (result.blob) await assertVideoBlob(result.blob);
         const video = await storeGeneratedVideo(result);
         if (!video.storageKey) throw new Error("视频已生成，但文件尚未成功保存到浏览器。后台结果仍保留，未重新生成。");
-        saved = { ...node, metadata: { ...node.metadata, ...videoMetadata(video), ...(result.draftTaskId && node.metadata?.seedanceDraft ? { seedanceDraftTaskId: result.draftTaskId } : {}), errorDetails: undefined } };
+        const isDraft = Boolean(task.snapshot.metadata?.seedanceDraft ?? node.metadata?.seedanceDraft);
+        saved = { ...node, metadata: { ...node.metadata, ...videoMetadata(video), ...(result.draftTaskId && isDraft ? { seedanceDraft: true, seedanceDraftTaskId: result.draftTaskId } : {}), errorDetails: undefined } };
     } else {
         const content = task.plugin ? String(pluginResult ?? "").trim() : await parseBackgroundText(response!, task.kind);
         if (!content) throw new Error("后台任务未返回文字内容，未重新生成。");

@@ -24,7 +24,7 @@ export function responseError(buffer) {
     return detail.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/(Bearer\s+)\S+/gi, "$1[已隐藏]").trim();
 }
 
-export function createMemoryTasks({ generateVod } = {}) {
+export function createMemoryTasks({ generateVod, generateSeedance } = {}) {
     const tasks = new Map();
     const storage = process.env.CANVAS_TASK_DIR ? createTaskStorage(process.env.CANVAS_TASK_DIR) : null;
     const ready = storage ? storage.load().then(items => {
@@ -89,6 +89,7 @@ export function createMemoryTasks({ generateVod } = {}) {
             } catch { json(res, 400, { error: "无效的上游地址" }); return; }
             const protocol = req.headers["x-canvas-video-protocol"];
             const vod = req.headers["x-canvas-target-url"] === "/tencent-vod/video";
+            const seedance = req.headers["x-canvas-target-url"] === "/seedance/video" && Boolean(generateSeedance);
             if (vod && !generateVod) { req.resume(); json(res, 400, { error: "代理不支持腾讯VOD，请更新proxy；尚未提交生成。" }); return; }
             if (protocol && !["openai", "gemini", "omni", "moyu", "json-video", "xing933", "seedance-series"].includes(protocol)) { req.resume(); json(res, 400, { error: "未知视频任务协议，未提交生成。" }); return; }
             task = { id, key: digest(token), state: "uploading", createdAt: Date.now(), bytes: 0, chunks: [], controller: new AbortController() };
@@ -161,8 +162,24 @@ export function createMemoryTasks({ generateVod } = {}) {
                             for (const value of [input.tencentVod?.secretId, input.tencentVod?.secretKey, input.cos?.cosSecretId, input.cos?.cosSecretKey]) if (value) error.message = error.message.replaceAll(value, "[已隐藏]");
                             throw error;
                         }
+                    } else if (seedance) {
+                        const input = JSON.parse(Buffer.concat(task.chunks).toString("utf8"));
+                        bytes -= task.bytes - OVERHEAD;
+                        task.bytes = OVERHEAD;
+                        task.chunks = [];
+                        try {
+                            const generated = await generateSeedance(input, { signal: task.controller.signal, onTask: async (upstreamId) => { task.upstreamId = upstreamId; if (storage) await storage.save(task); }, onWarning: (warning) => { task.warning = warning; } });
+                            if (generated.draft_task_id && generated.draft_task_id !== task.upstreamId) {
+                                task.upstreamId = generated.draft_task_id;
+                                if (storage) await storage.save(task);
+                            }
+                            result = { url: generated.video_url, headers: {}, mime: input.seedance?.outputFormat === "mov" || /\.mov(?:\?|$)/i.test(generated.video_url) ? "video/quicktime" : "video/mp4" };
+                        } catch (error) {
+                            for (const value of [input.apiKey, input.seedance?.accessKeyId, input.seedance?.secretAccessKey, input.seedance?.cosSecretId, input.seedance?.cosSecretKey]) if (value) error.message = error.message.replaceAll(value, "[已隐藏]");
+                            throw error;
+                        }
                     } else await collect(await request(target, "POST", headers, body));
-                    if (!vod && protocol && task.status >= 200 && task.status < 300) {
+                    if (!vod && !seedance && protocol && task.status >= 200 && task.status < 300) {
                         const initial = JSON.parse((await payload()).toString("utf8"));
                         task.upstreamId = initial?.id || initial?.task_id || initial?.data?.id || initial?.data?.task_id || initial?.name;
                         if (storage) await storage.save(task);

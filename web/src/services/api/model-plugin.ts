@@ -131,7 +131,8 @@ function createPoll(signal?: AbortSignal) {
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
     const { config } = args;
     let index = 0;
-    const nextBackground = args.background ? () => ({ ...args.background!, plugin: { capability: args.capability as "audio" | "image" | "text" | "video", script: args.script, prompt: args.prompt, images: args.images, videos: args.videos, audios: args.audios, messages: args.messages, params: args.params, index: index++ } }) : undefined;
+    const replayable = isReplayablePluginScript(args.capability, args.script);
+    const nextBackground = args.background ? () => ({ ...args.background!, plugin: replayable ? { capability: args.capability as "audio" | "image" | "text" | "video", script: args.script, prompt: args.prompt, images: args.images, videos: args.videos, audios: args.audios, messages: args.messages, params: args.params, index: index++ } : { capability: args.capability as "audio" | "image" | "text" | "video", script: args.script, index: index++ } }) : undefined;
     const http = createPluginHttp(config, { signal: args.signal, nextBackground });
     const request = createPluginRequest(config, { signal: args.signal, nextBackground });
     const pluginFetch: typeof fetch = async (input, init) => {
@@ -270,12 +271,13 @@ export type PluginTemplate = { label: string; script: string };
 export function isReplayablePluginScript(capability: ModelCapability, script: string) {
     // This template performs asset preparation with global fetch. Replay would create
     // new assets before reaching the stored video receipt, so only parse its result.
-    return !isSeedanceDraftScript(script) && (script === getVolcengineSeedanceScript() || getPluginTemplates()[capability].some((template) => template.script === script));
+    return !isSeedanceDraftScript(script) && getPluginTemplates()[capability].some((template) => template.script === script);
 }
 
 /** Built-in script used by the Volcengine Seedance provider preset. */
 export function getVolcengineSeedanceScript() {
-    return `async function toDataUrl(file) {
+    return `// @canvas-video-profile volcengine-seedance
+async function toDataUrl(file) {
   return await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
@@ -301,10 +303,23 @@ const response = await fetch(bridgeUrl, {
     seedance,
   }),
 });
-const result = await response.json();
-if (!response.ok) throw new Error(result.error || "Seedance 请求失败");
-if (!result.video_url) throw new Error("Seedance 未返回视频地址");
-return { url: result.video_url, draftTaskId: result.draft_task_id, mimeType: seedance.outputFormat === "mov" ? "video/quicktime" : "video/mp4" };`;
+if (!response.ok) {
+  const raw = await response.text();
+  let message = raw;
+  try { const parsed = JSON.parse(raw); message = parsed.error || parsed.message || raw; } catch {}
+  throw new Error(message || "Seedance 请求失败");
+}
+const contentType = (response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+if (contentType === "application/json") {
+  const result = await response.json();
+  if (!result.video_url) throw new Error(result.error || "Seedance 未返回视频地址");
+  return { url: result.video_url, draftTaskId: result.draft_task_id, mimeType: seedance.outputFormat === "mov" ? "video/quicktime" : "video/mp4" };
+}
+const blob = await response.blob();
+if (!blob.size || /json|text\\//i.test(blob.type)) throw new Error("后台尚未返回有效视频文件，请查询原任务，不要盲目重新生成");
+const draftTaskId = seedance.draft === true ? response.headers.get("x-canvas-upstream-id") : undefined;
+if (seedance.draft === true && !draftTaskId) throw new Error("已取得草稿文件但缺少原任务ID；后台文件仍保留，请查询原任务，未重新生成");
+return draftTaskId ? { blob, draftTaskId } : blob;`;
 }
 
 export function getPluginTemplates(): Record<ModelCapability, PluginTemplate[]> {

@@ -173,3 +173,51 @@ test("deleting history persists tombstones, deletes local media to free space, a
     expect(useGenerationResourceStore.getState().resources.some((entry) => entry.id === saved.id)).toBe(false);
     expect(useGenerationResourceStore.getState().resources.some((entry) => entry.storageKey === "image:b")).toBe(true);
 });
+
+test("Volcengine draft refresh recovery handles both Docker MP4 receipts and legacy JSON receipts without replaying JS or POSTing", async () => {
+    const { recoverBackgroundResult } = await import("../src/services/background-task-recovery");
+    const { getVolcengineSeedanceScript } = await import("../src/services/api/model-plugin");
+    const mp4Bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 105, 115, 111, 109, 109, 112, 52, 50]);
+    const legacyScript = `const bridgeUrl = (seedance.bridgeUrl || "http://127.0.0.1:23210").replace(/\\/+$/, "") + "/seedance/video";\nconst response = await fetch(bridgeUrl, { method: "POST", body: "{}" });\nreturn { url: (await response.json()).video_url };`;
+    const draftNode: CanvasNodeData = { id: "volc-node", type: CanvasNodeType.Video, title: "draft", position: { x: 0, y: 0 }, width: 340, height: 191, metadata: { model: "ark::doubao-seedance-2-5-260628", status: "loading", seedanceDraft: true } };
+    const staleNode: CanvasNodeData = { ...draftNode, metadata: { model: "ark::doubao-seedance-2-5-260628", status: "loading" } };
+    const previousFetch = globalThis.fetch;
+    const bgStore = stores.get("background_tasks")!;
+    try {
+        const binaryTask: BackgroundTask = { id: "11111111-1111-4111-8111-111111111111", key: "22222222-2222-4222-8222-222222222222", base: "https://fixture-proxy.example", projectId: "p-volc", nodeId: "volc-node", kind: "plugin-video", snapshot: draftNode, plugin: { capability: "video", script: getVolcengineSeedanceScript(), index: 0 } };
+        bgStore.set(binaryTask.id, binaryTask);
+        const methods: string[] = [];
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            methods.push((init?.method || "GET").toUpperCase());
+            const url = String(input);
+            if (url.endsWith("/result")) return new Response(mp4Bytes, { headers: { "content-type": "video/mp4", "x-canvas-upstream-id": "cgt-recovered-binary" } });
+            if ((init?.method || "GET").toUpperCase() === "DELETE") return Response.json({ retained: true });
+            return Response.json({ state: "completed" });
+        }) as typeof fetch;
+        const recoveredBinary = await recoverBackgroundResult(binaryTask, staleNode, new AbortController().signal);
+        expect(recoveredBinary.metadata?.storageKey?.startsWith("video:")).toBe(true);
+        expect(recoveredBinary.metadata?.seedanceDraft).toBe(true);
+        expect(recoveredBinary.metadata?.seedanceDraftTaskId).toBe("cgt-recovered-binary");
+        expect(methods.includes("POST")).toBe(false);
+
+        bgStore.delete(binaryTask.id);
+        const legacyTask: BackgroundTask = { ...binaryTask, id: "33333333-3333-4333-8333-333333333333", plugin: { capability: "video", script: legacyScript, index: 0 } };
+        bgStore.set(legacyTask.id, legacyTask);
+        const legacyMethods: string[] = [];
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            legacyMethods.push((init?.method || "GET").toUpperCase());
+            const url = String(input);
+            if (url.endsWith("/result")) return Response.json({ video_url: "https://cdn.example.com/legacy-draft.mp4", task_id: "cgt-recovered-legacy", draft_task_id: "cgt-recovered-legacy" });
+            if (url.includes("legacy-draft.mp4")) return new Response(mp4Bytes, { headers: { "content-type": "video/mp4" } });
+            if ((init?.method || "GET").toUpperCase() === "DELETE") return Response.json({ retained: true });
+            return Response.json({ state: "completed" });
+        }) as typeof fetch;
+        const recoveredLegacy = await recoverBackgroundResult(legacyTask, staleNode, new AbortController().signal);
+        expect(recoveredLegacy.metadata?.storageKey?.startsWith("video:")).toBe(true);
+        expect(recoveredLegacy.metadata?.seedanceDraft).toBe(true);
+        expect(recoveredLegacy.metadata?.seedanceDraftTaskId).toBe("cgt-recovered-legacy");
+        expect(legacyMethods.includes("POST")).toBe(false);
+    } finally {
+        globalThis.fetch = previousFetch;
+    }
+});

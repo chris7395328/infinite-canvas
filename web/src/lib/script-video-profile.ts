@@ -7,8 +7,13 @@ export function isSeedanceSeriesScript(script?: string) {
     return /^\s*\/\/\s*@canvas-video-profile\s+seedance-series\s*$/m.test(script || "");
 }
 
+export function isVolcengineSeedanceScript(script?: string) {
+    return /^\s*\/\/\s*@canvas-video-profile\s+volcengine-seedance\s*$/m.test(script || "")
+        || Boolean(script && script.includes('"/seedance/video"') && script.includes("seedance.bridgeUrl"));
+}
+
 export function isSeedanceDraftScript(script?: string) {
-    return isSeedance25AssetsScript(script) || isSeedanceSeriesScript(script) || isTencentVodScript(script);
+    return isSeedance25AssetsScript(script) || isSeedanceSeriesScript(script) || isTencentVodScript(script) || isVolcengineSeedanceScript(script);
 }
 
 export function isTencentVodScript(script?: string) {

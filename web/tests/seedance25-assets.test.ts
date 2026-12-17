@@ -60,7 +60,7 @@ test("script opts one selected model into draft UI without changing other channe
     expect(getSeedance25AssetsScript()).toBe(script);
     expect(isReplayablePluginScript("video", script)).toBe(false);
     expect(isReplayablePluginScript("video", script.replace('const ASSET_GROUP_ID = "";', 'const ASSET_GROUP_ID = "verified";'))).toBe(false);
-    expect(isReplayablePluginScript("video", getVolcengineSeedanceScript())).toBe(true);
+    expect(isReplayablePluginScript("video", getVolcengineSeedanceScript())).toBe(false);
     expect(isVolcengineSeedance25(config)).toBe(true);
     expect(isVolcengineSeedance25({ ...config, channels: [{ ...channel, models: [{ name: model, capability: "video" }] }] })).toBe(false);
     expect(resolveModelRequestConfig(config, config.model).apiFormat).toBe("openai");
@@ -166,4 +166,11 @@ test("regenerating a completed Volcengine 480p draft starts a new draft instead 
 
     await runModelPlugin({ capability: "video", script: getVolcengineSeedanceScript(), config: { ...baseArk, seedance: { ...baseArk.seedance, draft: false, draftTaskId: "cgt-old-draft" } }, prompt: "ignored", params: { resolution: "1080p", seconds: "5", ratio: "16:9", mode: "frames" } });
     expect(payloads[1].draftTaskId).toBe("cgt-old-draft");
+
+    // Binary MP4 response from updated Docker proxy returns Blob + draftTaskId from x-canvas-upstream-id header.
+    const mp4Bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 105, 115, 111, 109, 109, 112, 52, 50]);
+    globalThis.fetch = (async () => new Response(mp4Bytes, { headers: { "content-type": "video/mp4", "x-canvas-upstream-id": "cgt-binary-draft" } })) as typeof fetch;
+    const binaryResult = await runModelPlugin<{ blob: Blob; draftTaskId: string }>({ capability: "video", script: getVolcengineSeedanceScript(), config: { ...baseArk, seedance: { ...baseArk.seedance, draft: true } }, prompt: "binary draft", params: { resolution: "480p", seconds: "5", ratio: "16:9", mode: "frames" } });
+    expect(binaryResult.blob).toBeInstanceOf(Blob);
+    expect(binaryResult.draftTaskId).toBe("cgt-binary-draft");
 });

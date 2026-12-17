@@ -15,7 +15,7 @@ import { backgroundPost, type BackgroundContext, type BackgroundKind } from "./b
 import { recordGenerationSubmitted } from "@/services/generation-cost";
 import { useConfigStore } from "@/stores/use-config-store";
 import { normalizeVideoResultBlob } from "@/lib/video-result-blob";
-import { isSeedanceDraftScript, isSeedanceSeriesScript, seedanceSeriesCapabilities } from "@/lib/script-video-profile";
+import { isSeedance25AssetsScript, isSeedanceDraftScript, isSeedanceSeriesScript, seedanceSeriesCapabilities } from "@/lib/script-video-profile";
 
 type VideoResponse = { id: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
@@ -111,6 +111,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
     if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
     if (config.apiFormat !== "tencent-vod" && !config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
     const assetsProfile = config.apiFormat === "tencent-vod" || isSeedanceDraftScript(script);
+    const strictReferenceMode = config.apiFormat === "tencent-vod" || isSeedance25AssetsScript(script) || isSeedanceSeriesScript(script);
     const formal = assetsProfile && config.seedance.draft === false && Boolean(config.seedance.draftTaskId);
     const seriesEdit = !formal && seedanceSeriesCapabilities(script, model)?.v25 && config.seedance.taskType === "edit";
     // Input length is independent of duration=0 (the edit marker) and of the previous output node.
@@ -137,7 +138,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
                 ratio: (config.apiFormat === "tencent-vod" || isSeedanceSeriesScript(script)) && inferVideoRatio(config.size) === "auto" ? "adaptive" : videoAspectRatio(config.size),
                 generateAudio: boolConfig(config.videoGenerateAudio, true),
                 watermark: boolConfig(config.videoWatermark, false),
-                mode: assetsProfile ? config.videoMode === "frames" ? "frames" : "reference" : resolveVideoMode(config.videoMode, refs.length),
+                mode: strictReferenceMode ? config.videoMode === "frames" ? "frames" : "reference" : resolveVideoMode(config.videoMode, refs.length),
             },
             signal: options?.signal,
             background: options?.background,

@@ -143,3 +143,62 @@ test("scripted draft result retains public platform ID across disk restart and n
         assert.ok(!(await readFile(join(dir, id + ".json"), "utf8")).includes("fixture-platform-key"));
     } finally { for (const server of proxies) await close(server); await close(upstream.server); if (previous === undefined) delete process.env.CANVAS_TASK_DIR; else process.env.CANVAS_TASK_DIR = previous; await rm(dir, { recursive: true, force: true }); }
 });
+
+test("Volcengine /seedance/video background task downloads MP4 onto disk, retains draft upstreamId across restart, and scrubs secrets on failure", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "canvas-volc-seedance-"));
+    const previous = process.env.CANVAS_TASK_DIR; process.env.CANVAS_TASK_DIR = dir;
+    let calls = 0; let failCalls = 0;
+    const media = await listen((req, res) => {
+        assert.equal(req.headers.authorization, undefined);
+        res.writeHead(200, { "content-type": "video/mp4" });
+        res.end("volc-fixture-mp4-bytes");
+    });
+    const proxies = [];
+    try {
+        const make = async (fn) => {
+            const handler = createMemoryTasks({ generateSeedance: fn });
+            const srv = await listen((req, res) => void handler(req, res));
+            proxies.push(srv.server);
+            return srv.base;
+        };
+        const generateOk = async (input, { onTask }) => {
+            calls++;
+            assert.equal(input.apiKey, "fixture-ark-secret");
+            await onTask("cgt-volc-draft-001");
+            return { video_url: media.base + "/draft.mp4?X-Tos-Expires=86400", task_id: "cgt-volc-draft-001", draft_task_id: "cgt-volc-draft-001" };
+        };
+        const first = await make(generateOk);
+        const id = randomUUID(); const auth = { "x-canvas-task-key": randomUUID() };
+        const submitHeaders = { ...auth, "x-canvas-target-url": "/seedance/video", "content-type": "application/json" };
+        assert.equal((await fetch(`${first}/_tasks/${id}`, { method: "POST", headers: submitHeaders, body: JSON.stringify({ model: "doubao-seedance-2-5-260628", apiKey: "fixture-ark-secret", prompt: "draft test", seedance: { draft: true } }) })).status, 202);
+        let state;
+        for (let i = 0; i < 100; i++) { state = await (await fetch(`${first}/_tasks/${id}`, { headers: auth })).json(); if (state.state === "completed") break; await new Promise((r) => setTimeout(r, 10)); }
+        assert.equal(state.state, "completed", state.error);
+        assert.equal(state.upstreamId, "cgt-volc-draft-001");
+        assert.equal(calls, 1);
+
+        // Simulate proxy restart and browser recovery
+        const restored = await make(generateOk);
+        const res = await fetch(`${restored}/_tasks/${id}/result`, { headers: auth });
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("content-type"), "video/mp4");
+        assert.equal(res.headers.get("x-canvas-upstream-id"), "cgt-volc-draft-001");
+        assert.equal(await res.text(), "volc-fixture-mp4-bytes");
+        assert.ok(!(await readFile(join(dir, id + ".json"), "utf8")).includes("fixture-ark-secret"));
+
+        // Terminal failure scrubs secret and does not resubmit
+        const failBase = await make(async (input, { onTask }) => {
+            failCalls++;
+            await onTask("cgt-volc-failed-002");
+            throw new Error(`方舟失败 fixture-ark-secret Request ID: req-volc-400`);
+        });
+        const failId = randomUUID(); const failAuth = { "x-canvas-task-key": randomUUID() };
+        assert.equal((await fetch(`${failBase}/_tasks/${failId}`, { method: "POST", headers: { ...failAuth, "x-canvas-target-url": "/seedance/video", "content-type": "application/json" }, body: JSON.stringify({ apiKey: "fixture-ark-secret" }) })).status, 202);
+        let failed;
+        for (let i = 0; i < 100; i++) { failed = await (await fetch(`${failBase}/_tasks/${failId}`, { headers: failAuth })).json(); if (failed.state === "failed") break; await new Promise((r) => setTimeout(r, 10)); }
+        assert.equal(failed.state, "failed");
+        assert.equal(failed.upstreamId, "cgt-volc-failed-002");
+        assert.ok(failed.error.includes("req-volc-400") && !failed.error.includes("fixture-ark-secret"));
+        assert.equal(failCalls, 1);
+    } finally { for (const server of proxies) await close(server); await close(media.server); if (previous === undefined) delete process.env.CANVAS_TASK_DIR; else process.env.CANVAS_TASK_DIR = previous; await rm(dir, { recursive: true, force: true }); }
+});

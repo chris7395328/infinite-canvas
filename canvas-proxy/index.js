@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
+import { setTimeout as pause } from "node:timers/promises";
 import { createMemoryTasks } from "./memory-tasks.js";
 import { providerError } from "./provider-error.js";
 import { generateTencentVod } from "./tencent-vod.js";
@@ -234,8 +235,9 @@ function assetType(kind) {
     return kind === "image" ? "Image" : kind === "video" ? "Video" : "Audio";
 }
 
-async function preparePrivateAsset(source, kind, settings) {
-    const url = source.startsWith("data:") ? await uploadToCos(source, kind, settings) : source;
+async function preparePrivateAsset(source, kind, settings, signal) {
+    signal?.throwIfAborted();
+    const url = source.startsWith("data:") ? await uploadToCos(source, kind, settings, signal) : source;
     const groupId = await ensureAssetGroup(settings);
     const result = await callVolcAssetApi("CreateAsset", {
         GroupId: groupId,
@@ -247,7 +249,7 @@ async function preparePrivateAsset(source, kind, settings) {
     const id = resultValue(result, "Id");
     if (!id) throw new Error("素材库未返回素材 ID");
     for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 10000));
+        await pause(10000, undefined, { signal });
         const statusResult = await callVolcAssetApi("GetAsset", { Id: id, ProjectName: required(settings.projectName, "方舟项目名称") }, settings);
         const status = String(resultValue(statusResult, "Status"));
         if (status.toLowerCase() === "active") return `asset://${id}`;
@@ -263,7 +265,9 @@ function seedanceContent(prompt, references, mode) {
     })];
 }
 
-async function generateSeedance(input) {
+export async function generateSeedance(input, options = {}) {
+    const { signal, onTask, onWarning } = options;
+    signal?.throwIfAborted();
     const settings = { ...(input.seedance || {}), apiBaseUrl: seedanceApiBaseUrl(input.baseUrl || input.seedance?.apiBaseUrl) };
     const model = required(input.model, "Seedance 模型");
     const apiKey = required(input.apiKey, "方舟 API Key");
@@ -286,7 +290,7 @@ async function generateSeedance(input) {
         ...(input.videos || []).map((url) => ({ url, kind: "video" })),
         ...(input.audios || []).map((url) => ({ url, kind: "audio" })),
     ];
-    const references = draftTaskId ? [] : await Promise.all(rawReferences.map(async (item) => ({ ...item, url: settings.usePrivateAssets ? await preparePrivateAsset(item.url, item.kind, settings) : item.url })));
+    const references = draftTaskId ? [] : await Promise.all(rawReferences.map(async (item) => ({ ...item, url: settings.usePrivateAssets ? await preparePrivateAsset(item.url, item.kind, settings, signal) : item.url })));
     const isEdit = isV25 && settings.taskType === "edit";
     const isAdaptiveTask = isV25 && ["extend", "edit"].includes(settings.taskType);
     const body = draftTaskId
@@ -314,25 +318,33 @@ async function generateSeedance(input) {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, ...(settings.apiBaseUrl.includes("openai.pixmax.ai/") ? { "Pixmax-Custom-Trace-Id": randomUUID() } : {}) },
         body: JSON.stringify(body),
+        signal,
     });
     const createdBody = await created.json().catch(() => ({}));
     if (!created.ok) throw new Error(`方舟创建任务失败 (${created.status})：${providerError(createdBody, "未返回错误说明")}`);
     const taskId = createdBody.id;
     if (!taskId) throw new Error("方舟未返回任务 ID");
+    await onTask?.(taskId);
     for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 10000));
+        await pause(10000, undefined, { signal });
         let response;
-        try { response = await fetch(`${settings.apiBaseUrl}/contents/generations/tasks/${encodeURIComponent(taskId)}`, { headers: { authorization: `Bearer ${apiKey}` } }); }
-        catch { continue; } // Query the same paid task; never submit another POST.
+        try { response = await fetch(`${settings.apiBaseUrl}/contents/generations/tasks/${encodeURIComponent(taskId)}`, { headers: { authorization: `Bearer ${apiKey}` }, signal }); }
+        catch (error) {
+            if (signal?.aborted) throw error;
+            onWarning?.("方舟任务查询连接异常，后台继续查询原任务，未重新生成。");
+            continue; // Query the same paid task; never submit another POST.
+        }
         if (response.status >= 500 || response.status === 429) {
             const retry = response.headers.get("retry-after");
             const wait = retry ? (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()) : 0;
             await response.body?.cancel();
-            if (wait > 10000) await new Promise((resolve) => setTimeout(resolve, wait - 10000));
+            onWarning?.(`方舟查询暂时不可用（HTTP ${response.status}），后台继续查询原任务，未重新生成。`);
+            if (wait > 10000) await pause(wait - 10000, undefined, { signal });
             continue;
         }
         const task = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(`方舟查询任务失败 (${response.status})：${providerError(task, "未返回错误说明")}`);
+        onWarning?.(undefined);
         const url = task.content?.video_url || task.video_url || task.url;
         if (url) {
             // Ark identifies a sample by the ID returned when the draft task is
@@ -342,7 +354,7 @@ async function generateSeedance(input) {
             return { video_url: url, task_id: taskId, ...(resolvedDraftTaskId ? { draft_task_id: resolvedDraftTaskId } : {}) };
         }
         const status = String(task.status || "").toLowerCase();
-        if (["failed", "cancelled", "canceled", "error"].includes(status)) throw new Error(task.error?.message || task.error || "Seedance 视频生成失败");
+        if (["failed", "cancelled", "canceled", "error"].includes(status)) throw new Error(providerError(task, "Seedance 视频生成失败"));
     }
 }
 
@@ -397,7 +409,7 @@ async function forward(req, res, target) {
 }
 
 export function createProxyServer() {
-    const memoryTasks = createMemoryTasks({ generateVod: (input, options) => generateTencentVod(input, { ...options, uploadToCos }) });
+    const memoryTasks = createMemoryTasks({ generateVod: (input, options) => generateTencentVod(input, { ...options, uploadToCos }), generateSeedance });
     return createServer((req, res) => {
         if (req.method === "OPTIONS") {
             res.writeHead(204, CORS_HEADERS);
@@ -431,7 +443,7 @@ export function createProxyServer() {
         }
         const target = readTarget(req.url || "/");
         if (!target) {
-            sendJson(res, 200, { app: "infinite-canvas", proxy: pkg.name, version: pkg.version, memoryTasks: 2, tencentVod: 1, tencentVodDraft: 1, taskResultMetadata: 1, seedanceSeries: 1, multipartContentLength: true, taskStorage: process.env.CANVAS_TASK_DIR ? "disk" : "memory", usage: "/<full-target-url>" });
+            sendJson(res, 200, { app: "infinite-canvas", proxy: pkg.name, version: pkg.version, memoryTasks: 2, tencentVod: 1, tencentVodDraft: 1, volcengineSeedanceBinary: 1, taskResultMetadata: 1, seedanceSeries: 1, multipartContentLength: true, taskStorage: process.env.CANVAS_TASK_DIR ? "disk" : "memory", usage: "/<full-target-url>" });
             return;
         }
         const startedAt = Date.now();
