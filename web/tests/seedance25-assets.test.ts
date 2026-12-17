@@ -14,7 +14,7 @@ afterAll(() => {
     }
 });
 const { createModelChannel, defaultConfig, defaultSeedanceConfig, resolveModelRequestConfig, useConfigStore, isVolcengineSeedance25 } = await import("../src/stores/use-config-store");
-const { getSeedance25AssetsScript, isReplayablePluginScript, getVolcengineSeedanceScript } = await import("../src/services/api/model-plugin");
+const { getSeedance25AssetsScript, isReplayablePluginScript, getVolcengineSeedanceScript, runModelPlugin } = await import("../src/services/api/model-plugin");
 const { resolveScriptCos, createScriptCosUpload } = await import("../src/services/api/script-cos");
 const { videoPluginResult, createVideoGenerationTask, pollVideoGenerationTask } = await import("../src/services/api/video");
 const { createGenerationCostSnapshot } = await import("../src/services/generation-cost");
@@ -143,4 +143,27 @@ test("formal generation entry skips stale image loading and keeps the platform d
     const task = await createVideoGenerationTask(formal, "ignored", [{ id: "unreadable", dataUrl: "" }]);
     expect(submitted.content).toEqual([{ type: "draft_task", draft_task: { id: "task_OWN_DRAFT" } }]);
     expect((await pollVideoGenerationTask(formal, task)).status).toBe("completed");
+});
+
+test("regenerating a completed Volcengine 480p draft starts a new draft instead of reusing old draftTaskId for formal conversion", async () => {
+    const arkChannel = createModelChannel({ id: "ark", apiFormat: "volcengine", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", apiKey: "fixture-ark-key", models: [{ name: "doubao-seedance-2-5-260628", capability: "video", seedanceVersion: "2.5" }] });
+    const arkConfig = { ...defaultConfig, proxyEnabled: false, proxyUrl: proxy, model: "ark::doubao-seedance-2-5-260628", videoModel: "ark::doubao-seedance-2-5-260628", channels: [arkChannel] };
+    const completedDraftNode = { id: "draft-node", type: CanvasNodeType.Video, title: "draft", position: { x: 0, y: 0 }, width: 340, height: 191, metadata: { model: arkConfig.model, content: "blob:old", status: "success" as const, seedanceDraft: true, seedanceDraftTaskId: "cgt-old-draft" } };
+    const regenConfig = buildGenerationConfig(arkConfig, completedDraftNode, "video");
+    expect(regenConfig.seedance.draft).toBe(true);
+    expect(regenConfig.seedance.draftTaskId).toBeUndefined();
+
+    const payloads: any[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        payloads.push(JSON.parse(String(init?.body)));
+        return Response.json({ video_url: "https://example.com/new.mp4", draft_task_id: "cgt-new-draft" });
+    }) as typeof fetch;
+    const baseArk = { ...arkConfig, model: "doubao-seedance-2-5-260628", baseUrl: arkChannel.baseUrl, apiKey: arkChannel.apiKey, seedance: { ...defaultSeedanceConfig, bridgeUrl: proxy } };
+    await runModelPlugin({ capability: "video", script: getVolcengineSeedanceScript(), config: { ...baseArk, seedance: { ...baseArk.seedance, draft: true, draftTaskId: "cgt-old-draft" } }, prompt: "new draft prompt", params: { resolution: "480p", seconds: "5", ratio: "16:9", mode: "frames" } });
+    expect(payloads[0].draftTaskId).toBeUndefined();
+    expect(payloads[0].prompt).toBe("new draft prompt");
+    expect(payloads[0].seedance.draft).toBe(true);
+
+    await runModelPlugin({ capability: "video", script: getVolcengineSeedanceScript(), config: { ...baseArk, seedance: { ...baseArk.seedance, draft: false, draftTaskId: "cgt-old-draft" } }, prompt: "ignored", params: { resolution: "1080p", seconds: "5", ratio: "16:9", mode: "frames" } });
+    expect(payloads[1].draftTaskId).toBe("cgt-old-draft");
 });

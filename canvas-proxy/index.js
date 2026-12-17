@@ -268,7 +268,7 @@ async function generateSeedance(input) {
     const model = required(input.model, "Seedance 模型");
     const apiKey = required(input.apiKey, "方舟 API Key");
     const params = input.params || {};
-    const draftTaskId = String(input.draftTaskId || "").trim();
+    const draftTaskId = settings.draft === true ? "" : String(input.draftTaskId || "").trim();
     const isV25 = settings.modelVersion ? settings.modelVersion === "2.5" : /seedance-2-5/i.test(model);
     const isV20 = settings.modelVersion ? settings.modelVersion === "2.0" : /seedance-2-0/i.test(model);
     const isV20Fast = isV20 && /fast|mini/i.test(model);

@@ -192,7 +192,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
             outputFormat: node?.metadata?.seedanceOutputFormat ?? seedance.outputFormat,
             searchEnabled: node?.metadata?.seedanceSearchEnabled ?? seedance.searchEnabled,
             videoDuration: node?.metadata?.seedanceVideoDuration ?? seedance.videoDuration,
-            draftTaskId: draft ? node?.metadata?.seedanceDraftTaskId : undefined,
+            draftTaskId: undefined,
             formalResolution: node?.metadata?.seedanceFormalResolution,
             enable25Controls: node?.metadata?.seedance25Controls ?? seedance.enable25Controls,
         },

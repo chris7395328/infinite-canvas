@@ -297,7 +297,7 @@ const response = await fetch(bridgeUrl, {
     videos: await Promise.all(videos.map(toDataUrl)),
     audios: await Promise.all(audios.map(toDataUrl)),
     params,
-    draftTaskId: seedance.draftTaskId,
+    draftTaskId: seedance.draft === false ? seedance.draftTaskId : undefined,
     seedance,
   }),
 });
