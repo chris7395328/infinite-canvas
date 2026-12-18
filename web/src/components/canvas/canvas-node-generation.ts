@@ -226,5 +226,6 @@ function readReferenceAudio(node: CanvasNodeData): ReferenceAudio | null {
         url: node.metadata.content,
         storageKey: node.metadata.storageKey,
         durationMs: node.metadata.durationMs,
+        interactionId: node.metadata.audioInteractionId,
     };
 }

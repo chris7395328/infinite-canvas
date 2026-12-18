@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -9,6 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
+import { CanvasAudioInputsContext } from "./canvas-audio-inputs";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
@@ -18,6 +19,7 @@ import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type Ca
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import { normalizeImageQualityForModel } from "@/lib/image-quality";
+import { resolveGeminiMusicAudioInput } from "@/lib/gemini-audio";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -44,8 +46,10 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, isPreparing, onP
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const audioInputs = useContext(CanvasAudioInputsContext);
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
+    const isLyriaMultiTurnEdit = mode === "audio" && resolveGeminiMusicAudioInput(config.model, config.geminiAudio, audioInputs).mode === "edit";
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
@@ -97,10 +101,10 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, isPreparing, onP
                 onChange={updatePrompt}
                 className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                 style={{ background: "transparent", color: theme.node.text }}
-                placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                placeholder={isLyriaMultiTurnEdit ? "输入局部修改指令，如：0:30-0:45 把主音合成器换成电吉他独奏；或：把副歌歌词翻译为中文并保留原旋律" : t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
             />
 
-            {mode === "audio" && node.metadata?.audioText ? <details className="mt-2 text-xs" style={{ color: theme.node.muted }}><summary className="cursor-pointer">查看生成歌词／歌曲结构</summary><textarea readOnly value={node.metadata.audioText} className="thin-scrollbar mt-2 h-32 w-full select-text resize-y rounded-lg bg-transparent p-2 text-sm leading-5" style={{ color: theme.node.text, border: `1px solid ${theme.node.stroke}` }} onMouseDown={(event) => event.stopPropagation()} /></details> : null}
+            {mode === "audio" && node.metadata?.audioText ? <details className="mt-2 text-xs" style={{ color: theme.node.muted }}><summary className="cursor-pointer">查看编曲大纲／生成歌词</summary><textarea readOnly value={node.metadata.audioText} className="thin-scrollbar mt-2 h-32 w-full select-text resize-y rounded-lg bg-transparent p-2 text-sm leading-5" style={{ color: theme.node.text, border: `1px solid ${theme.node.stroke}` }} onMouseDown={(event) => event.stopPropagation()} /></details> : null}
 
             <div className="mt-2 flex min-w-0 items-end justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -172,7 +176,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, isPreparing, onP
                         onChange={updatePrompt}
                         className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
-                        placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                        placeholder={isLyriaMultiTurnEdit ? "输入局部修改指令，如：0:30-0:45 把主音合成器换成电吉他独奏；或：把副歌歌词翻译为中文并保留原旋律" : t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
                     />
                 </div>
             </Modal>

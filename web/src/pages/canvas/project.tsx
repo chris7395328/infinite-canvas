@@ -3107,7 +3107,7 @@ function InfiniteCanvasPage() {
                         position: isEmptyAudioNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y + ((sourceNode?.height || spec.height) - spec.height) / 2 },
                         width: isEmptyAudioNode ? sourceNode.width : spec.width,
                         height: isEmptyAudioNode ? sourceNode.height : spec.height,
-                        metadata: { ...(reuseNode ? resetGenerationResult(sourceNode.metadata) : {}), prompt: effectivePrompt, status: NODE_STATUS_LOADING, ...buildAudioGenerationMetadata(generationConfig) },
+                        metadata: { ...(reuseNode ? resetGenerationResult(sourceNode.metadata) : {}), prompt: effectivePrompt, status: NODE_STATUS_LOADING, references: generationReferenceUrls(generationContext), ...buildAudioGenerationMetadata(generationConfig) },
                     };
                     pendingChildIds = [audioId];
                     setNodes((prev) =>
@@ -3119,11 +3119,11 @@ function InfiniteCanvasPage() {
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
                         const background = backgroundFor(audioId, generationConfig, undefined, audioNode);
-                        const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, effectivePrompt, { signal: controller.signal, images: generationContext.referenceImages, background }), generationConfig.audioFormat, (storageKey, durationMs) => {
+                        const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, effectivePrompt, { signal: controller.signal, images: generationContext.referenceImages, audios: generationContext.referenceAudios, videos: generationContext.referenceVideos, background }), generationConfig.audioFormat, (storageKey, durationMs) => {
                             if (durationMs !== undefined) setNodes((prev) => prev.map((node) => node.id === audioId && node.metadata?.storageKey === storageKey ? { ...node, metadata: { ...node.metadata, durationMs } } : node));
                         });
                         await recordReceivedGeneration(background.billing, audio);
-                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
+                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, references: generationReferenceUrls(generationContext), ...buildAudioGenerationMetadata(generationConfig) } } : node)));
                     } finally {
                         finishGenerationRequest(audioId, controller);
                     }
@@ -3436,7 +3436,7 @@ function InfiniteCanvasPage() {
                 if (node.type === CanvasNodeType.Audio) {
                     if (geminiAudioCapabilities(generationConfig.model)?.kind === "tts") generationConfig.geminiAudio = resolveGeminiReferenceVoice(generationConfig.geminiAudio || {}, audioReferencesFromInputs(buildNodeGenerationInputs(sourceNode.id, nodesRef.current, connectionsRef.current)), resolveModelChannel(generationConfig, generationConfig.model).id);
                     const background = backgroundFor(node.id, generationConfig);
-                    const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, prompt, { signal: controller.signal, images: retryImages, background }), generationConfig.audioFormat, (storageKey, durationMs) => {
+                    const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, prompt, { signal: controller.signal, images: retryImages, audios: context?.referenceAudios || [], videos: context?.referenceVideos || [], background }), generationConfig.audioFormat, (storageKey, durationMs) => {
                         if (durationMs !== undefined) setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.storageKey === storageKey ? { ...item, metadata: { ...item.metadata, durationMs } } : item));
                     });
                     await recordReceivedGeneration(background.billing, audio);

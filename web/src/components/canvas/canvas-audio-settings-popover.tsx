@@ -56,7 +56,7 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, buttonClass
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
-                        {audioInputs.length && geminiAudioCapabilities(config.model || config.audioModel)?.kind === "tts" ? "授权音色复刻" : geminiAudioSummary(config.model || config.audioModel, config.geminiAudio) || `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`}
+                        {audioInputs.length && geminiAudioCapabilities(config.model || config.audioModel)?.kind === "tts" ? "授权音色复刻" : geminiAudioSummary(config.model || config.audioModel, config.geminiAudio, audioInputs) || `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`}
                     </span>
                 </Button>
             </span>

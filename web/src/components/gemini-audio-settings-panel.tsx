@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, Select } from "antd";
-import { geminiAudioCapabilities, geminiAudioReferenceKey, geminiVoiceOptions, normalizeGeminiAudio, resolveGeminiReferenceVoice, type GeminiAudioReference, type GeminiAudioSettings } from "@/lib/gemini-audio";
+import { geminiAudioCapabilities, geminiAudioReferenceKey, geminiVoiceOptions, normalizeGeminiAudio, resolveGeminiMusicAudioInput, resolveGeminiReferenceVoice, type GeminiAudioReference, type GeminiAudioSettings } from "@/lib/gemini-audio";
 import { createGeminiVoice, listGeminiVoices, type GeminiVoice } from "@/services/api/gemini-audio";
 import { resolveModelChannel, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { getMediaBlob } from "@/services/file-storage";
@@ -14,21 +14,84 @@ export function GeminiAudioSettingsPanel({ config, onChange }: { config: AiConfi
     const textField = (key: keyof GeminiAudioSettings, label: string, placeholder: string, multiline = false) => (
         <label className="block space-y-1.5 text-xs" key={key}><span>{label}</span>{multiline ? <Input.TextArea autoSize={{ minRows: 3, maxRows: 8 }} value={String(settings[key] || "")} placeholder={placeholder} onChange={(event) => update(key, event.target.value)} /> : <Input value={String(settings[key] || "")} placeholder={placeholder} onChange={(event) => update(key, event.target.value)} />}</label>
     );
-    if (caps.kind === "music") return (
-        <div className="space-y-3">
-            <p className="text-xs leading-5 opacity-70">{caps.clip ? "Lyria Clip：固定30秒音乐片段，MP3输出。" : caps.wav ? "Lyria 3.5：完整歌曲，支持MP3或WAV。" : "Lyria 3 Pro Preview：完整歌曲，MP3输出；官方推荐后续改用3.5，不会自动替换模型。"} 支持连接图片作为音乐灵感参考，不支持参考音频续写或多轮编辑。</p>
-            <label className="block space-y-1.5 text-xs"><span>音乐类型</span><Select className="w-full" value={settings.musicMode} onChange={(value) => update("musicMode", value)} options={[{ value: "auto", label: "由提示词决定" }, { value: "instrumental", label: "纯音乐（无人声）" }, { value: "vocals", label: "人声歌曲" }]} /></label>
-            {caps.wav ? <label className="block space-y-1.5 text-xs"><span>输出格式</span><Select className="w-full" value={settings.musicFormat} onChange={(value) => update("musicFormat", value)} options={[{ value: "mp3", label: "MP3" }, { value: "wav", label: "WAV（无损）" }]} /></label> : null}
-            <p className="text-xs leading-5 opacity-70">下面是音乐创作指令，会组合进提示词，不是独立的精确控制API参数；实际时长、速度及编曲以模型输出为准。</p>
-            {textField("musicStyle", "曲风", "如：电影配乐、电子、爵士、国风")}
-            {textField("musicMood", "情绪与氛围", "如：温暖、悬疑、史诗、轻松")}
-            {textField("musicInstruments", "乐器与编配", "如：钢琴、弦乐、合成器与轻鼓点")}
-            <div className="grid grid-cols-2 gap-2">{textField("musicTempo", "期望速度（BPM）", "如：100")}{textField("musicKey", "调性", "如：C大调、A小调")}</div>
-            {!caps.clip ? textField("musicDuration", "期望时长（提示词控制）", "如：2分钟，包含前奏、主歌、副歌与尾奏") : null}
-            {settings.musicMode !== "instrumental" ? textField("musicLyrics", "指定歌词／歌曲结构", "建议用歌词目标语言填写；可使用 [Verse]、[Chorus]、[Bridge] 分段；留空由模型创作", true) : null}
-            <p className="text-xs leading-5 opacity-70">歌词和结构会随生成结果保存在节点。Google会进行版权与安全审核，生成音频带有SynthID水印。</p>
-        </div>
-    );
+    if (caps.kind === "music") {
+        const modelName = config.model || config.audioModel;
+        const audioInput = resolveGeminiMusicAudioInput(modelName, settings, references);
+        const selectedRef = "selected" in audioInput ? audioInput.selected : undefined;
+        const isEditMode = audioInput.mode === "edit";
+        const referenceOptions = references.map((item) => ({ value: item.nodeId, label: `${item.title || item.nodeId}${item.audio.interactionId ? "（可多轮编辑）" : ""}` }));
+        return (
+            <div className="space-y-3">
+                <p className="text-xs leading-5 opacity-70">
+                    {caps.multiTurnEdit
+                        ? "Lyria 4：48 kHz 立体声完整歌曲（45秒～5分钟），支持 MP3 或无损 WAV、纯器乐音频风格参考（≥3秒无人声）及连线多轮无损局部编辑；不支持图片或视频输入。"
+                        : caps.clip
+                          ? "Lyria Clip：固定30秒音乐片段，MP3输出。支持连接图片作为音乐灵感参考，不支持参考音频续写或多轮编辑。"
+                          : caps.wav
+                            ? "Lyria 3.5：完整歌曲，支持MP3或WAV。支持连接图片作为音乐灵感参考，不支持参考音频续写或多轮编辑。"
+                            : "Lyria 3 Pro Preview：完整歌曲，MP3输出；官方推荐后续改用 3.5 或 4，不会自动替换模型。支持连接图片作为音乐灵感参考，不支持参考音频续写或多轮编辑。"}
+                </p>
+                {!caps.audioInput && references.length > 0 ? <p className="text-xs leading-5 text-amber-500">当前模型不支持音频参考输入；请断开音频节点或切换为 lyria-4。</p> : null}
+                {caps.audioInput && references.length > 0 ? (
+                    <div className="space-y-2.5 rounded-xl border border-current/10 p-2.5 text-xs">
+                        {references.length > 1 ? (
+                            <label className="block space-y-1.5">
+                                <span>来源音频节点</span>
+                                <Select
+                                    className="w-full"
+                                    placeholder="请选择要使用的来源音频节点"
+                                    value={selectedRef?.nodeId || undefined}
+                                    options={referenceOptions}
+                                    onChange={(value) => onChange({ ...settings, musicSourceNodeId: value })}
+                                />
+                            </label>
+                        ) : (
+                            <p className="leading-5 opacity-80">已连接来源音频：{references[0].title || references[0].nodeId}</p>
+                        )}
+                        {selectedRef?.audio.interactionId ? (
+                            <label className="block space-y-1.5">
+                                <span>音频入线用途</span>
+                                <Select
+                                    className="w-full"
+                                    value={isEditMode ? "edit" : "reference"}
+                                    options={[
+                                        { value: "edit", label: "基于上游曲目多轮局部编辑（推荐）" },
+                                        { value: "reference", label: "作为纯器乐风格参考重新作曲" },
+                                    ]}
+                                    onChange={(value) => onChange({ ...settings, musicInputMode: value as "edit" | "reference", musicSourceNodeId: selectedRef.nodeId })}
+                                />
+                            </label>
+                        ) : selectedRef ? (
+                            <p className="leading-5 opacity-70">该音频无 Lyria 4 会话 ID，将作为纯器乐风格参考（要求 ≥3 秒无人声纯伴奏；含人声会被官方接口拒绝，可先在原节点用波形裁切提取纯伴奏）。</p>
+                        ) : null}
+                        {"error" in audioInput && audioInput.mode === "too-short" ? <p className="leading-5 text-amber-500">{audioInput.error}</p> : null}
+                    </div>
+                ) : null}
+                {caps.wav ? <label className="block space-y-1.5 text-xs"><span>输出格式</span><Select className="w-full" value={settings.musicFormat} onChange={(value) => update("musicFormat", value)} options={[{ value: "mp3", label: "MP3（48kHz 立体声）" }, { value: "wav", label: "WAV（48kHz 16-bit 无损）" }]} /></label> : null}
+                {isEditMode ? (
+                    <p className="text-xs leading-5 opacity-75">
+                        当前处于多轮局部编辑模式：请在节点提示词框直接填写本次修改指令（无需重填原曲风或旧歌词），例如「0:30 到 0:45 把主音合成器换成电吉他独奏」「去掉鼓组只保留钢琴与弦乐」「将副歌歌词翻译成中文并保持原旋律」「在结尾续写 30 秒渐弱木吉他尾奏」。每次编辑不会改动上游原节点。
+                    </p>
+                ) : (
+                    <>
+                        <label className="block space-y-1.5 text-xs"><span>音乐类型</span><Select className="w-full" value={settings.musicMode} onChange={(value) => update("musicMode", value)} options={[{ value: "auto", label: "由提示词决定" }, { value: "instrumental", label: "纯音乐（无人声）" }, { value: "vocals", label: "人声歌曲" }]} /></label>
+                        <p className="text-xs leading-5 opacity-70">下面是音乐创作指令，会组合进提示词，不是独立的精确控制API参数；实际时长、速度及编曲以模型输出为准。</p>
+                        {textField("musicStyle", "曲风", "如：电影配乐、电子、爵士、国风")}
+                        {textField("musicMood", "情绪与氛围", "如：温暖、悬疑、史诗、轻松")}
+                        {textField("musicInstruments", "乐器与编配", "如：钢琴、弦乐、合成器与轻鼓点")}
+                        <div className="grid grid-cols-2 gap-2">{textField("musicTempo", "期望速度（BPM）", "如：100")}{textField("musicKey", "调性", "如：C大调、A小调")}</div>
+                        {!caps.clip ? textField("musicDuration", "期望时长（提示词控制）", caps.multiTurnEdit ? "如：2分30秒（支持约45秒～5分钟）" : "如：2分钟，包含前奏、主歌、副歌与尾奏") : null}
+                        {settings.musicMode !== "instrumental" ? textField("musicLyrics", "指定歌词／歌曲结构", "建议用歌词目标语言填写；可使用 [Intro]、[Verse]、[Chorus]、[Bridge]、[Outro] 分段；留空由模型创作", true) : null}
+                    </>
+                )}
+                <p className="text-xs leading-5 opacity-70">
+                    {caps.multiTurnEdit
+                        ? "编曲大纲、歌词与会话 ID 会随结果保存在节点；将该节点连线到新音频节点即可继续多轮局部改轨、改词或续写。带有 SynthID 水印。"
+                        : "歌词和结构会随生成结果保存在节点。Google会进行版权与安全审核，生成音频带有SynthID水印。"}
+                </p>
+            </div>
+        );
+    }
     if (references.length) return <GeminiNodeVoiceReplication key={config.model} config={config} settings={settings} references={references} onChange={onChange} />;
     return (
         <div className="space-y-3">

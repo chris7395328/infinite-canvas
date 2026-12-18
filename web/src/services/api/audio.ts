@@ -8,9 +8,10 @@ import { runModelPlugin } from "./model-plugin";
 import { buildGeminiAudioBody, requestGeminiAudio, type GeminiAudioResult } from "./gemini-audio";
 import { geminiAudioCapabilities, normalizeGeminiAudio } from "@/lib/gemini-audio";
 import type { ReferenceImage } from "@/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { backgroundPost, type BackgroundContext } from "./background-tasks";
 
-type RequestOptions = { signal?: AbortSignal; images?: ReferenceImage[]; background?: BackgroundContext };
+type RequestOptions = { signal?: AbortSignal; images?: ReferenceImage[]; audios?: ReferenceAudio[]; videos?: ReferenceVideo[]; background?: BackgroundContext };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 function aiApiUrl(config: AiConfig, path: string) {
@@ -42,7 +43,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
                 script,
                 config: requestConfig,
                 prompt,
-                params: geminiAudioCapabilities(model) ? { geminiAudio: normalizeGeminiAudio(model, config.geminiAudio), requestBody: buildGeminiAudioBody(model, prompt, config.geminiAudio), images: options?.images || [] } : { voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: normalizeAudioSpeedValue(config.audioSpeed), instructions: config.audioInstructions.trim() },
+                params: geminiAudioCapabilities(model) ? { geminiAudio: normalizeGeminiAudio(model, config.geminiAudio), requestBody: buildGeminiAudioBody(model, prompt, config.geminiAudio), images: options?.images || [], audios: options?.audios || [] } : { voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: normalizeAudioSpeedValue(config.audioSpeed), instructions: config.audioInstructions.trim() },
                 signal: options?.signal,
                 background: options?.background,
             });
