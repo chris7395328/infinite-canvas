@@ -29,6 +29,8 @@ export async function preserveNodeResources(project: Pick<CanvasProject, "id" | 
         references: metadata.references?.filter((value) => /^(image:|video:|audio:|https?:\/\/)/i.test(value)) };
     if (node.type === "image" && metadata.images?.length) {
         for (const image of metadata.images) if (image.status === "success" && image.content) await saveGenerationResource({ ...base, content: image.content, storageKey: image.storageKey, width: image.naturalWidth, height: image.naturalHeight, bytes: image.bytes, mimeType: image.mimeType }, image.id);
+    } else if (node.type === "video" && metadata.videos?.length) {
+        for (const video of metadata.videos) if (video.status === "success" && video.content) await saveGenerationResource({ ...base, content: video.content, storageKey: video.storageKey, width: video.naturalWidth, height: video.naturalHeight, bytes: video.bytes, mimeType: video.mimeType, durationMs: video.durationMs }, video.id);
     } else if (node.type === "text" && metadata.texts?.length) {
         for (const text of metadata.texts) if (text.status === "success" && text.content) await saveGenerationResource({ ...base, content: text.content }, text.id);
     } else if (metadata.status === "success" && metadata.content) {

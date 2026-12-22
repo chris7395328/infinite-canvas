@@ -167,14 +167,14 @@ export async function acknowledgeSavedBackgroundTasks(projectId: string, nodes: 
         if (acknowledging.has(task.id)) continue;
         const node = nodes.find((item) => item.id === task.nodeId);
         if (!node) continue;
-        const item = task.itemId ? (node.metadata?.images?.find((image) => image.id === task.itemId) || node.metadata?.texts?.find((text) => text.id === task.itemId)) : node.metadata;
+        const item = task.itemId ? (node.metadata?.images?.find((image) => image.id === task.itemId) || node.metadata?.videos?.find((video) => video.id === task.itemId) || node.metadata?.texts?.find((text) => text.id === task.itemId)) : node.metadata;
         if (item?.status !== "success" || !item.content) continue;
         if (!task.kind.endsWith("text") && !("storageKey" in item && item.storageKey)) continue;
         acknowledging.add(task.id);
         try {
             if (!task.released) await acknowledgeBackgroundTask(task, task.saved || node);
             const persisted = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.nodes.find((entry) => entry.id === node.id);
-            const persistedItem = task.itemId ? (persisted?.metadata?.images?.find((entry) => entry.id === task.itemId) || persisted?.metadata?.texts?.find((entry) => entry.id === task.itemId)) : persisted?.metadata;
+            const persistedItem = task.itemId ? (persisted?.metadata?.images?.find((entry) => entry.id === task.itemId) || persisted?.metadata?.videos?.find((entry) => entry.id === task.itemId) || persisted?.metadata?.texts?.find((entry) => entry.id === task.itemId)) : persisted?.metadata;
             if (persistedItem?.status === "success" && persistedItem.content) {
                 await flushCanvasStore();
                 await forgetBackgroundTask(task.id);

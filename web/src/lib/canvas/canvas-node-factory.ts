@@ -39,6 +39,14 @@ export function copyNodeMetadata(metadata: CanvasNodeMetadata | undefined): Canv
         status: metadata.status === "loading" ? "error" : metadata.status,
         errorDetails: metadata.status === "loading" ? interrupted : metadata.errorDetails,
         images: metadata.images?.map((image) => image.status === "loading" ? { ...image, status: "error", errorDetails: interrupted } : { ...image }),
+        videos: metadata.videos?.map((video) => ({
+            ...video,
+            videoTaskId: undefined,
+            videoTaskProvider: undefined,
+            seedanceDraftTaskId: undefined,
+            generationCost: undefined,
+            ...(video.status === "loading" ? { status: "error" as const, errorDetails: interrupted } : {}),
+        })),
         texts: metadata.texts?.map((text) => text.status === "loading" ? { ...text, status: "error", errorDetails: interrupted } : { ...text }),
     };
 }

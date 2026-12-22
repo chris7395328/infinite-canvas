@@ -6,6 +6,7 @@ import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { getVideoGenerationCount } from "@/lib/canvas/canvas-generation-helpers";
 import { isVolcengineSeedance25, modelOptionName, resolveModelRequestConfig, resolveModelScript, seedanceModelVersion, type AiConfig } from "@/stores/use-config-store";
 import { isSeedance25AssetsScript, seedanceSeriesCapabilities } from "@/lib/script-video-profile";
 import { tencentVodCapabilities } from "@/lib/tencent-vod";
@@ -35,12 +36,14 @@ export type VideoSettingsKey = "vquality" | "size" | "videoSeconds" | "videoGene
 type VideoSettingsPanelProps = {
     config: AiConfig;
     onConfigChange: (key: VideoSettingsKey, value: string) => void;
+    count?: number;
+    onCountChange?: (count: number) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
 };
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ config, onConfigChange, count, onCountChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
     const autoSeedance25 = isVolcengineSeedance25(config);
     const isAssetsProfile = isSeedance25AssetsScript(resolveModelScript(config, config.model));
@@ -243,6 +246,15 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                 </SettingGroup> : null}
                 {isOmni ? <div className="text-xs" style={{ color: theme.node.muted }}>首尾帧：前两张图依次作为首帧、尾帧；全参考：所有图片按顺序作为素材参考。Omni 支持 3–10s · 16:9 / 9:16，1080p/4K 为放大输出。</div> : null}
+                {onCountChange ? <SettingGroup title={t("settingsPanels.video.count")} color={theme.node.muted}>
+                    <div className="grid grid-cols-4 gap-2.5">
+                        {[1, 2, 3, 4].map((value) => (
+                            <OptionPill key={value} selected={getVideoGenerationCount(count) === value} theme={theme} onClick={() => onCountChange(value)}>
+                                {t("settingsPanels.video.videos", { count: value })}
+                            </OptionPill>
+                        ))}
+                    </div>
+                </SettingGroup> : null}
             </div>
         </ImageSettingsTheme>
     );

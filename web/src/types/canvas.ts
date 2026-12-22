@@ -44,6 +44,23 @@ export type CanvasNodeText = {
     content: string;
 };
 
+export type CanvasNodeVideo = {
+    id: string;
+    status: CanvasNodeStatus;
+    errorDetails?: string;
+    content: string;
+    storageKey?: string;
+    naturalWidth: number;
+    naturalHeight: number;
+    bytes: number;
+    mimeType: string;
+    durationMs?: number;
+    videoTaskId?: string;
+    videoTaskProvider?: "openai" | "gemini" | "omni" | "moyu";
+    seedanceDraftTaskId?: string;
+    generationCost?: import("@/types/generation-cost").GenerationCostSnapshot;
+};
+
 export type CanvasNodeMetadata = {
     generationCost?: import("@/types/generation-cost").GenerationCostSnapshot;
     generationRecovery?: "memory";
@@ -69,6 +86,9 @@ export type CanvasNodeMetadata = {
     geminiThinkingLevel?: string;
     background?: string;
     count?: number;
+    videoCount?: number;
+    videos?: CanvasNodeVideo[];
+    primaryVideoId?: string;
     textCount?: number;
     texts?: CanvasNodeText[];
     primaryTextId?: string;

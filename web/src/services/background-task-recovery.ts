@@ -7,13 +7,13 @@ import { resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-s
 import { parseBackgroundText, parseGeminiImagePayload, parseImagePayload } from "./api/image";
 import { uploadImage } from "./image-storage";
 import { audioMetadata, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import type { CanvasNodeData, CanvasNodeImage, CanvasNodeText } from "@/types/canvas";
+import type { CanvasNodeData, CanvasNodeImage, CanvasNodeText, CanvasNodeVideo } from "@/types/canvas";
 import { normalizeVideoResultBlob } from "@/lib/video-result-blob";
 import { recordReceivedGeneration } from "./generation-cost";
 import { isSeedanceDraftScript, isVolcengineSeedanceScript } from "@/lib/script-video-profile";
 
 async function recordRecoveredCost(task: BackgroundTask, saved: CanvasNodeData) {
-    const result = task.itemId ? saved.metadata?.images?.find((item) => item.id === task.itemId) || saved.metadata?.texts?.find((item) => item.id === task.itemId) : saved.metadata;
+    const result = task.itemId ? saved.metadata?.images?.find((item) => item.id === task.itemId) || saved.metadata?.videos?.find((item) => item.id === task.itemId) || saved.metadata?.texts?.find((item) => item.id === task.itemId) : saved.metadata;
     if (result?.status === "success") await recordReceivedGeneration(task.billing, result);
 }
 
@@ -25,6 +25,27 @@ export function applyBackgroundResult(node: CanvasNodeData, task: BackgroundTask
         const images = (node.metadata?.images || task.snapshot.metadata?.images || []).map((item) => item.id === image.id ? image : item);
         const primary = !node.metadata?.primaryImageId || node.metadata.primaryImageId === image.id;
         return { ...node, metadata: { ...node.metadata, ...(primary ? { ...imageMetadata({ url: image.content, storageKey: image.storageKey!, width: image.naturalWidth, height: image.naturalHeight, bytes: image.bytes, mimeType: image.mimeType }), primaryImageId: image.id } : {}), images, status: images.some((item) => item.status === "loading") ? "loading" : "success", errorDetails: undefined } };
+    }
+    if (task.itemId && task.kind.endsWith("video")) {
+        const video = saved.metadata?.videos?.find((item) => item.id === task.itemId);
+        if (!video) return node;
+        const existing = node.metadata?.videos || task.snapshot.metadata?.videos || [];
+        const videos = existing.some((item) => item.id === video.id) ? existing.map((item) => item.id === video.id ? video : item) : [...existing, video];
+        const primary = !node.metadata?.primaryVideoId || node.metadata.primaryVideoId === video.id || !node.metadata?.content;
+        return {
+            ...node,
+            metadata: {
+                ...node.metadata,
+                ...(primary ? {
+                    ...videoMetadata({ url: video.content, storageKey: video.storageKey!, width: video.naturalWidth, height: video.naturalHeight, bytes: video.bytes, mimeType: video.mimeType, durationMs: video.durationMs }),
+                    ...(video.seedanceDraftTaskId ? { seedanceDraft: true, seedanceDraftTaskId: video.seedanceDraftTaskId } : {}),
+                    primaryVideoId: video.id,
+                } : {}),
+                videos,
+                status: videos.some((item) => item.status === "loading") ? "loading" : "success",
+                errorDetails: undefined,
+            },
+        };
     }
     if (task.itemId && task.kind.endsWith("text")) {
         const text = saved.metadata?.texts?.find((item) => item.id === task.itemId);
@@ -92,7 +113,19 @@ export async function recoverBackgroundResult(task: BackgroundTask, node: Canvas
         const video = await storeGeneratedVideo(result);
         if (!video.storageKey) throw new Error("视频已生成，但文件尚未成功保存到浏览器。后台结果仍保留，未重新生成。");
         const isDraft = Boolean(task.snapshot.metadata?.seedanceDraft ?? node.metadata?.seedanceDraft);
-        saved = { ...node, metadata: { ...node.metadata, ...videoMetadata(video), ...(result.draftTaskId && isDraft ? { seedanceDraft: true, seedanceDraftTaskId: result.draftTaskId } : {}), errorDetails: undefined } };
+        const item: CanvasNodeVideo | undefined = task.itemId ? {
+            id: task.itemId,
+            status: "success",
+            content: video.url,
+            storageKey: video.storageKey,
+            naturalWidth: video.width || 0,
+            naturalHeight: video.height || 0,
+            bytes: video.bytes,
+            mimeType: video.mimeType || "video/mp4",
+            durationMs: video.durationMs,
+            ...(result.draftTaskId && isDraft ? { seedanceDraftTaskId: result.draftTaskId } : {}),
+        } : undefined;
+        saved = { ...node, metadata: { ...node.metadata, ...videoMetadata(video), ...(result.draftTaskId && isDraft ? { seedanceDraft: true, seedanceDraftTaskId: result.draftTaskId } : {}), ...(item ? { videos: [item], primaryVideoId: item.id } : {}), errorDetails: undefined } };
     } else {
         const content = task.plugin ? String(pluginResult ?? "").trim() : await parseBackgroundText(response!, task.kind);
         if (!content) throw new Error("后台任务未返回文字内容，未重新生成。");

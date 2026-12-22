@@ -56,9 +56,26 @@ export function markNodesWithDeletedStorageKeys(nodes: CanvasNodeData[], deleted
     const next = nodes.map((node) => {
         const metadata = node.metadata;
         if (!metadata) return node;
-        if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) {
+        if (node.type === CanvasNodeType.Audio) {
             if (!metadata.storageKey || !deletedKeys.has(metadata.storageKey)) return node;
             changed = true;
+            return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
+        }
+        if (node.type === CanvasNodeType.Video) {
+            let videosChanged = false;
+            const videos = metadata.videos?.map((video) => {
+                if (!video.storageKey || !deletedKeys.has(video.storageKey)) return video;
+                videosChanged = true;
+                return { ...video, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
+            });
+            const rootMissing = Boolean(metadata.storageKey && deletedKeys.has(metadata.storageKey));
+            if (!rootMissing && !videosChanged) return node;
+            changed = true;
+            if (videos?.length) {
+                const primaryId = metadata.primaryVideoId || videos[0]?.id;
+                const primary = videos.find((video) => video.id === primaryId);
+                return { ...node, metadata: { ...metadata, videos, content: rootMissing || primary?.status === "error" ? "" : metadata.content, ...(videos.length === 1 && primary?.status === "error" ? { status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } : {}) } };
+            }
             return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
         }
         if (node.type === CanvasNodeType.Image) {
@@ -89,9 +106,25 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
         nodes.map(async (node) => {
             const metadata = node.metadata;
             const content = metadata?.content;
-            if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) {
+            if (node.type === CanvasNodeType.Audio && metadata?.storageKey) {
                 if (!mediaKeys.has(metadata.storageKey)) return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
                 return { ...node, metadata: { ...metadata, content: metadata.storageKey } };
+            }
+            if (node.type === CanvasNodeType.Video && metadata) {
+                const videos = (metadata.videos || []).map((video) => {
+                    if (!video.storageKey) return video;
+                    if (!mediaKeys.has(video.storageKey)) return { ...video, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
+                    return { ...video, content: video.storageKey };
+                });
+                if (metadata.storageKey) {
+                    if (!mediaKeys.has(metadata.storageKey)) {
+                        if (videos.length > 1) return { ...node, metadata: { ...metadata, content: "", videos } };
+                        return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR, ...(videos.length ? { videos } : {}) } };
+                    }
+                    return { ...node, metadata: { ...metadata, content: metadata.storageKey, ...(videos.length ? { videos } : {}) } };
+                }
+                if (videos.length) return { ...node, metadata: { ...metadata, videos } };
+                return node;
             }
             if (node.type !== CanvasNodeType.Image || !metadata || (!content && !metadata.storageKey && !metadata.images?.length)) return node;
             const images = (metadata.images || []).map((image) => {
@@ -134,6 +167,12 @@ export async function hydrateAssistantImages(sessions: CanvasAssistantSession[])
             ),
         })),
     );
+}
+
+export const VIDEO_GENERATION_COUNT_MAX = 4;
+
+export function getVideoGenerationCount(count?: string | number) {
+    return Math.max(1, Math.min(VIDEO_GENERATION_COUNT_MAX, Math.floor(Math.abs(Number(count)) || 1)));
 }
 
 export function getGenerationCount(count: string) {
@@ -201,7 +240,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
 }
 
 export function hasResumableVideoTask(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoTaskId) && !node.metadata?.content;
+    return node.type === CanvasNodeType.Video && (Boolean(node.metadata?.videoTaskId && !node.metadata?.content) || Boolean(node.metadata?.videos?.some((video) => video.videoTaskId && !video.content)));
 }
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[], backgroundNodeIds = new Set<string>()) {
@@ -216,6 +255,7 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[], backgroundNo
                           status: "error" as const,
                           errorDetails: i18n.t("canvas.generation.interrupted"),
                           images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : image)),
+                          videos: node.metadata.videos?.map((video) => (video.status === "loading" ? { ...video, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : video)),
                           texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : text)),
                       },
                   }

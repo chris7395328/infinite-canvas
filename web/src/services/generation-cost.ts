@@ -46,9 +46,9 @@ export async function cancelFailedGenerationCosts(projectId: string, nodes: Canv
     for (const record of pending) {
         const node = nodeById.get(record.nodeId);
         const previous = previousById?.get(record.nodeId);
-        const previousResult = record.itemId ? previous?.metadata?.images?.find((item) => item.id === record.itemId) || previous?.metadata?.texts?.find((item) => item.id === record.itemId) : previous?.metadata;
+        const previousResult = record.itemId ? previous?.metadata?.images?.find((item) => item.id === record.itemId) || previous?.metadata?.videos?.find((item) => item.id === record.itemId) || previous?.metadata?.texts?.find((item) => item.id === record.itemId) : previous?.metadata;
         if (previousById && previousResult?.status !== "loading" && previous?.metadata?.status !== "loading") continue;
-        const result = record.itemId ? node?.metadata?.images?.find((item) => item.id === record.itemId) || node?.metadata?.texts?.find((item) => item.id === record.itemId) : node?.metadata;
+        const result = record.itemId ? node?.metadata?.images?.find((item) => item.id === record.itemId) || node?.metadata?.videos?.find((item) => item.id === record.itemId) || node?.metadata?.texts?.find((item) => item.id === record.itemId) : node?.metadata;
         if (result?.status === "error" || result?.status === "idle" || node?.metadata?.status === "error" || record.itemId && !result && node?.metadata?.status === "success") await store.write(record, "cancelled");
     }
 }

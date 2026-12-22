@@ -221,3 +221,110 @@ test("Volcengine draft refresh recovery handles both Docker MP4 receipts and leg
         globalThis.fetch = previousFetch;
     }
 });
+
+test("video batch helpers clamp count 1-4, reset batch fields, preserve all successful slots, and handle per-slot deletion and parallel recovery", async () => {
+    const { getVideoGenerationCount, VIDEO_GENERATION_COUNT_MAX, markNodesWithDeletedStorageKeys } = await import("../src/lib/canvas/canvas-generation-helpers");
+    const { applyBackgroundResult } = await import("../src/services/background-task-recovery");
+    const { cancelFailedGenerationCosts } = await import("../src/services/generation-cost");
+    const { useGenerationCostStore } = await import("../src/stores/use-generation-cost-store");
+    expect(VIDEO_GENERATION_COUNT_MAX).toBe(4);
+    expect(getVideoGenerationCount(undefined)).toBe(1);
+    expect(getVideoGenerationCount(0)).toBe(1);
+    expect(getVideoGenerationCount(3)).toBe(3);
+    expect(getVideoGenerationCount(8)).toBe(4);
+
+    const reset = resetGenerationResult({
+        model: "m",
+        videoCount: 3,
+        primaryVideoId: "v1",
+        videos: [{ id: "v1", status: "success", content: "video:1", storageKey: "video:1", naturalWidth: 1280, naturalHeight: 720, bytes: 100, mimeType: "video/mp4" }],
+    });
+    expect(reset.videos).toBeUndefined();
+    expect(reset.primaryVideoId).toBeUndefined();
+    expect(reset.videoCount).toBe(3);
+
+    const batchNode: CanvasNodeData = {
+        id: "batch-video-node",
+        type: CanvasNodeType.Video,
+        title: "批量视频",
+        position: { x: 0, y: 0 },
+        width: 420,
+        height: 236,
+        metadata: {
+            status: "success",
+            model: "relay::video-model",
+            prompt: "生成多条",
+            videoCount: 3,
+            primaryVideoId: "v1",
+            content: "video:v1",
+            storageKey: "video:v1",
+            videos: [
+                { id: "v1", status: "success", content: "video:v1", storageKey: "video:v1", naturalWidth: 1280, naturalHeight: 720, bytes: 2048, mimeType: "video/mp4", durationMs: 5000 },
+                { id: "v2", status: "success", content: "video:v2", storageKey: "video:v2", naturalWidth: 1280, naturalHeight: 720, bytes: 4096, mimeType: "video/mp4", durationMs: 6000 },
+                { id: "v3", status: "error", content: "", errorDetails: "failed", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" },
+            ],
+        },
+    };
+    const countBefore = useGenerationResourceStore.getState().resources.length;
+    await preserveNodeResources({ id: "p-batch-v", title: "画布视频", updatedAt: "2026-12-22T00:00:00Z" }, batchNode);
+    const savedResources = useGenerationResourceStore.getState().resources;
+    expect(savedResources.length - countBefore).toBe(2);
+    expect(savedResources.some((entry) => entry.storageKey === "video:v1" && entry.durationMs === 5000)).toBe(true);
+    expect(savedResources.some((entry) => entry.storageKey === "video:v2" && entry.durationMs === 6000)).toBe(true);
+
+    const [afterDeleteSecond] = markNodesWithDeletedStorageKeys([batchNode], new Set(["video:v2"]));
+    expect(afterDeleteSecond.metadata?.content).toBe("video:v1");
+    expect(afterDeleteSecond.metadata?.videos?.find((v) => v.id === "v2")?.status).toBe("error");
+    expect(afterDeleteSecond.metadata?.videos?.find((v) => v.id === "v1")?.status).toBe("success");
+
+    const loadingBatch: CanvasNodeData = {
+        id: "batch-rec",
+        type: CanvasNodeType.Video,
+        title: "恢复视频",
+        position: { x: 0, y: 0 },
+        width: 420,
+        height: 236,
+        metadata: {
+            status: "loading",
+            videoCount: 2,
+            videos: [
+                { id: "slotA", status: "loading", content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" },
+                { id: "slotB", status: "loading", content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" },
+            ],
+        },
+    };
+    const taskA = { id: "ta", key: "ka", base: "https://fixture.example", projectId: "p-rec", nodeId: "batch-rec", itemId: "slotA", kind: "plugin-video", snapshot: loadingBatch } as BackgroundTask;
+    const taskB = { ...taskA, id: "tb", itemId: "slotB" } as BackgroundTask;
+    const afterA = applyBackgroundResult(loadingBatch, taskA, {
+        ...loadingBatch,
+        metadata: {
+            ...loadingBatch.metadata,
+            videos: [{ id: "slotA", status: "success", content: "video:a", storageKey: "video:a", naturalWidth: 1280, naturalHeight: 720, bytes: 100, mimeType: "video/mp4", durationMs: 5000, seedanceDraftTaskId: "draftA" }],
+        },
+    });
+    expect(afterA.metadata?.primaryVideoId).toBe("slotA");
+    expect(afterA.metadata?.content).toBe("video:a");
+    expect(afterA.metadata?.seedanceDraftTaskId).toBe("draftA");
+    expect(afterA.metadata?.status).toBe("loading");
+
+    const afterB = applyBackgroundResult(afterA, taskB, {
+        ...loadingBatch,
+        metadata: {
+            ...loadingBatch.metadata,
+            videos: [{ id: "slotB", status: "success", content: "video:b", storageKey: "video:b", naturalWidth: 1280, naturalHeight: 720, bytes: 200, mimeType: "video/mp4", durationMs: 5000, seedanceDraftTaskId: "draftB" }],
+        },
+    });
+    expect(afterB.metadata?.primaryVideoId).toBe("slotA");
+    expect(afterB.metadata?.content).toBe("video:a");
+    expect(afterB.metadata?.videos?.find((v) => v.id === "slotB")?.content).toBe("video:b");
+    expect(afterB.metadata?.status).toBe("success");
+
+    await useGenerationCostStore.getState().write({ id: "cost-a", projectId: "p-cost-v", nodeId: "n-v", itemId: "slotA", channelId: "c", channelName: "c", modelName: "m", capability: "video" }, "pending");
+    await useGenerationCostStore.getState().write({ id: "cost-b", projectId: "p-cost-v", nodeId: "n-v", itemId: "slotB", channelId: "c", channelName: "c", modelName: "m", capability: "video" }, "pending");
+    const prevCostNode: CanvasNodeData = { ...loadingBatch, id: "n-v" };
+    const nextCostNode: CanvasNodeData = { ...prevCostNode, metadata: { ...prevCostNode.metadata, status: "success", videos: [{ ...prevCostNode.metadata!.videos![0], status: "success", content: "video:a" }, { ...prevCostNode.metadata!.videos![1], status: "error", errorDetails: "boom" }] } };
+    await cancelFailedGenerationCosts("p-cost-v", [nextCostNode], [prevCostNode]);
+    const records = useGenerationCostStore.getState().records.filter((r) => r.projectId === "p-cost-v");
+    expect(records.find((r) => r.id === "cost-a")?.status).toBe("pending");
+    expect(records.find((r) => r.id === "cost-b")?.status).toBe("cancelled");
+});

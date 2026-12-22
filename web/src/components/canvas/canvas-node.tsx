@@ -17,7 +17,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { useConnectionStore } from "@/stores/use-connection-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { AudioWaveform } from "./audio-waveform";
-import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeText, type Position } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeText, type CanvasNodeVideo, type Position } from "@/types/canvas";
 import type { CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useTranslation } from "react-i18next";
@@ -56,10 +56,10 @@ type CanvasNodeProps = {
     onTitleChange: (nodeId: string, title: string) => void;
     onToggleBatch?: (nodeId: string) => void;
     onSetBatchPrimary?: (nodeId: string, itemId: string) => void;
-    onDuplicateBatchImage?: (node: CanvasNodeData, imageId: string) => void;
-    onDownloadBatchImage?: (node: CanvasNodeData, imageId: string) => void;
-    onRetryBatchImage?: (node: CanvasNodeData, imageId: string) => void;
-    onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
+    onDuplicateBatchItem?: (node: CanvasNodeData, itemId: string) => void;
+    onDownloadBatchItem?: (node: CanvasNodeData, itemId: string) => void;
+    onRetryBatchItem?: (node: CanvasNodeData, itemId: string) => void;
+    onDeleteBatchItem?: (nodeId: string, itemId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
     onSelectReference?: (nodeId: string) => void;
@@ -83,10 +83,10 @@ type NodeContentRendererProps = {
     onRetry?: (node: CanvasNodeData) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: (itemId: string) => void;
-    onDuplicateBatchImage?: (imageId: string) => void;
-    onDownloadBatchImage?: (imageId: string) => void;
-    onRetryBatchImage?: (imageId: string) => void;
-    onDeleteBatchImage?: (imageId: string) => void;
+    onDuplicateBatchItem?: (itemId: string) => void;
+    onDownloadBatchItem?: (itemId: string) => void;
+    onRetryBatchItem?: (itemId: string) => void;
+    onDeleteBatchItem?: (itemId: string) => void;
     onViewBatchImage?: (imageId: string) => void;
     groupChildCount: number;
 };
@@ -121,10 +121,10 @@ export const CanvasNode = React.memo(function CanvasNode({
     onTitleChange,
     onToggleBatch,
     onSetBatchPrimary,
-    onDuplicateBatchImage,
-    onDownloadBatchImage,
-    onRetryBatchImage,
-    onDeleteBatchImage,
+    onDuplicateBatchItem,
+    onDownloadBatchItem,
+    onRetryBatchItem,
+    onDeleteBatchItem,
     onRetry,
     onViewImage,
     onSelectReference,
@@ -142,7 +142,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
     const isGroup = data.type === CanvasNodeType.Group;
-    const batchCount = data.type === CanvasNodeType.Image ? data.metadata?.images?.length || 0 : data.type === CanvasNodeType.Text ? data.metadata?.texts?.length || 0 : 0;
+    const batchCount = data.type === CanvasNodeType.Image ? data.metadata?.images?.length || 0 : data.type === CanvasNodeType.Video ? data.metadata?.videos?.length || 0 : data.type === CanvasNodeType.Text ? data.metadata?.texts?.length || 0 : 0;
     const isBatchRoot = batchCount > 1;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
     // forceInteractive states such as editing stay interactive, as do empty nodes so their upload and generation actions remain usable.
@@ -425,10 +425,10 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onRetry={onRetry}
                         onToggleBatch={() => onToggleBatch?.(data.id)}
                         onSetBatchPrimary={(itemId) => onSetBatchPrimary?.(data.id, itemId)}
-                        onDuplicateBatchImage={(imageId) => onDuplicateBatchImage?.(data, imageId)}
-                        onDownloadBatchImage={(imageId) => onDownloadBatchImage?.(data, imageId)}
-                        onRetryBatchImage={(imageId) => onRetryBatchImage?.(data, imageId)}
-                        onDeleteBatchImage={(imageId) => onDeleteBatchImage?.(data.id, imageId)}
+                        onDuplicateBatchItem={(itemId) => onDuplicateBatchItem?.(data, itemId)}
+                        onDownloadBatchItem={(itemId) => onDownloadBatchItem?.(data, itemId)}
+                        onRetryBatchItem={(itemId) => onRetryBatchItem?.(data, itemId)}
+                        onDeleteBatchItem={(itemId) => onDeleteBatchItem?.(data.id, itemId)}
                         onViewBatchImage={(imageId) => onViewImage?.(data, imageId)}
                         groupChildCount={groupChildCount}
                     />
@@ -466,6 +466,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image) return <ImageNodeContent {...props} />;
+    if (props.isBatchRoot && props.node.type === CanvasNodeType.Video) return <VideoNodeContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content))) return <TextContent {...props} />;
     if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} node={props.node} />;
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
@@ -714,10 +715,10 @@ function ImageNodeContent(props: NodeContentRendererProps) {
             scale={props.scale}
             onToggleBatch={props.onToggleBatch}
             onSetBatchPrimary={props.onSetBatchPrimary}
-            onDuplicateBatchImage={props.onDuplicateBatchImage}
-            onDownloadBatchImage={props.onDownloadBatchImage}
-            onRetryBatchImage={props.onRetryBatchImage}
-            onDeleteBatchImage={props.onDeleteBatchImage}
+            onDuplicateBatchItem={props.onDuplicateBatchItem}
+            onDownloadBatchItem={props.onDownloadBatchItem}
+            onRetryBatchItem={props.onRetryBatchItem}
+            onDeleteBatchItem={props.onDeleteBatchItem}
             onViewBatchImage={props.onViewBatchImage}
         />
     );
@@ -735,15 +736,92 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
     );
 }
 
-function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
+function VideoNodeContent({ node, theme, batchExpanded, onToggleBatch, onSetBatchPrimary, onDuplicateBatchItem, onDownloadBatchItem, onRetryBatchItem, onDeleteBatchItem }: NodeContentRendererProps) {
     const { t } = useTranslation();
-    const content = node.metadata?.content;
-    const storageKey = node.metadata?.storageKey;
-    const durationMs = node.metadata?.durationMs;
+    const videos = node.metadata?.videos || [];
+    const batchCount = videos.length;
+    const isBatchRoot = batchCount > 1;
+    const primaryVideoId = node.metadata?.primaryVideoId || videos[0]?.id;
+    const primaryVideo = videos.find((video) => video.id === primaryVideoId);
+    const primaryContent = primaryVideo?.content || node.metadata?.content;
+    const primaryStorageKey = primaryVideo?.storageKey || node.metadata?.storageKey;
+    const primaryDurationMs = primaryVideo?.durationMs ?? node.metadata?.durationMs;
+
+    if (!primaryContent && !isBatchRoot)
+        return (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
+                <Video className="size-7 opacity-35" />
+                <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
+            </div>
+        );
+
+    return (
+        <BatchFrame batchCount={batchCount} batchExpanded={batchExpanded}>
+            {batchExpanded
+                ? videos
+                      .filter((video) => video.id !== primaryVideoId)
+                      .map((video, index) => (
+                          <ExpandedVideoCard
+                              key={video.id}
+                              node={node}
+                              video={video}
+                              index={index}
+                              onSetPrimary={() => onSetBatchPrimary?.(video.id)}
+                              onDuplicate={() => onDuplicateBatchItem?.(video.id)}
+                              onDownload={() => onDownloadBatchItem?.(video.id)}
+                              onRetry={() => onRetryBatchItem?.(video.id)}
+                              onDelete={() => onDeleteBatchItem?.(video.id)}
+                          />
+                      ))
+                : null}
+            <div className="h-full w-full overflow-hidden rounded-3xl">
+                {primaryContent ? (
+                    <VideoPlayerSurface playerId={node.id} nodeId={node.id} title={node.title} content={primaryContent} storageKey={primaryStorageKey} durationMs={primaryDurationMs} />
+                ) : (
+                    <VideoSlotStatus video={primaryVideo} nodeId={node.id} />
+                )}
+            </div>
+            {primaryVideo?.status === "error" ? <BatchFailureActions memoryTask={node.metadata?.generationRecovery === "memory"} placement="left" onRetry={() => onRetryBatchItem?.(primaryVideo.id)} onDelete={() => onDeleteBatchItem?.(primaryVideo.id)} /> : null}
+            {isBatchRoot && primaryVideo?.content ? (
+                <button
+                    type="button"
+                    className="pointer-events-none absolute left-2.5 top-2.5 z-30 flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium opacity-0 shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02] group-hover/node:pointer-events-auto group-hover/node:opacity-100"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
+                    title={t("common.download")}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => (event.stopPropagation(), onDownloadBatchItem?.(primaryVideo.id))}
+                >
+                    <Download className="size-3" />
+                    {t("common.download")}
+                </button>
+            ) : null}
+            {isBatchRoot ? (
+                <button
+                    type="button"
+                    className="absolute right-2.5 top-2.5 z-30 flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
+                    aria-label={batchExpanded ? t("canvas.node.videoBatchExpanded") : t("canvas.node.videoBatchCollapsed")}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onToggleBatch?.();
+                    }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                >
+                    <span className="leading-none">{t("canvas.controls.videos", { count: batchCount })}</span>
+                    <ChevronRight className={`size-3.5 opacity-80 transition-transform ${batchExpanded ? "rotate-90" : ""}`} />
+                </button>
+            ) : null}
+        </BatchFrame>
+    );
+}
+
+function VideoPlayerSurface({ playerId, nodeId, title, content, storageKey, durationMs }: { playerId: string; nodeId?: string; title: string; content: string; storageKey?: string; durationMs?: number }) {
     const isLocal = Boolean(storageKey);
     useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
     useSyncExternalStore(subscribeVideoPlaybackPool, getVideoPlaybackPoolRevision);
-    const active = isLocal && isCanvasVideoActive(node.id);
+    const active = isLocal && isCanvasVideoActive(playerId);
     const posterUrl = isLocal ? videoPosterUrlFor(storageKey) : undefined;
     const videoRef = useRef<HTMLVideoElement>(null);
     const [playerUrl, setPlayerUrl] = useState("");
@@ -753,8 +831,8 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     }, [isLocal, content, posterUrl, storageKey]);
 
     useEffect(() => {
-        return () => deactivateCanvasVideo(node.id);
-    }, [node.id, storageKey]);
+        return () => deactivateCanvasVideo(playerId);
+    }, [playerId, storageKey]);
 
     useEffect(() => {
         if (!active || !storageKey) {
@@ -790,17 +868,9 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
         void element.play().catch(() => {});
     }, [active, playerUrl]);
 
-    if (!content)
-        return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
-                <Video className="size-7 opacity-35" />
-                <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
-            </div>
-        );
-
     if (!isLocal) {
         const remoteSrc = isMediaStorageKey(content) ? undefined : content;
-        return <video src={remoteSrc} controls preload="metadata" className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+        return <video src={remoteSrc} controls preload="metadata" className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={nodeId} data-canvas-no-zoom />;
     }
 
     if (active && playerUrl) {
@@ -813,11 +883,11 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 controls
                 autoPlay
                 preload="metadata"
-                onPlay={() => setCanvasVideoPlaying(node.id, true)}
-                onPause={() => setCanvasVideoPlaying(node.id, false)}
-                onEnded={() => setCanvasVideoPlaying(node.id, false)}
+                onPlay={() => setCanvasVideoPlaying(playerId, true)}
+                onPause={() => setCanvasVideoPlaying(playerId, false)}
+                onEnded={() => setCanvasVideoPlaying(playerId, false)}
                 className="h-full w-full rounded-[18px] bg-black object-contain"
-                data-canvas-video={node.id}
+                data-canvas-video={nodeId}
                 data-canvas-no-zoom
             />
         );
@@ -826,7 +896,7 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     return (
         <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-[18px] bg-black">
             {posterUrl ? (
-                <img src={posterUrl} alt={node.title} draggable={false} onDragStart={(event) => event.preventDefault()} className="pointer-events-none h-full w-full select-none object-contain" />
+                <img src={posterUrl} alt={title} draggable={false} onDragStart={(event) => event.preventDefault()} className="pointer-events-none h-full w-full select-none object-contain" />
             ) : (
                 <Video className="size-10 text-white/35" />
             )}
@@ -838,7 +908,7 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                     event.stopPropagation();
-                    activateCanvasVideo(node.id, storageKey);
+                    activateCanvasVideo(playerId, storageKey);
                 }}
                 className="absolute flex size-12 items-center justify-center rounded-full bg-black/55 text-white shadow-lg backdrop-blur-sm transition hover:scale-105 hover:bg-black/75 disabled:opacity-75"
                 data-canvas-no-zoom
@@ -846,6 +916,79 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 {active ? <span className="size-5 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Play className="ml-0.5 size-5 fill-current" />}
             </button>
             {durationMs ? <span className="pointer-events-none absolute bottom-2.5 right-2.5 rounded bg-black/65 px-1.5 py-0.5 text-[11px] font-medium text-white">{(durationMs / 1000).toFixed(1)}s</span> : null}
+        </div>
+    );
+}
+
+function ExpandedVideoCard({ node, video, index, onSetPrimary, onDuplicate, onDownload, onRetry, onDelete }: { node: CanvasNodeData; video: CanvasNodeVideo; index: number; onSetPrimary: () => void; onDuplicate: () => void; onDownload: () => void; onRetry: () => void; onDelete: () => void }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const { t } = useTranslation();
+    const count = node.metadata?.videos?.length || 0;
+    const columns = Math.min(count, 4);
+    const rows = Math.ceil(count / columns);
+    const rootSlot = (rows - 1) * columns;
+    const slot = index >= rootSlot ? index + 1 : index;
+    const column = slot % columns;
+    const row = Math.floor(slot / columns);
+    const x = column * (node.width + 18);
+    const y = (row - rows + 1) * (node.height + 18);
+
+    return (
+        <div
+            className={`absolute z-20 overflow-hidden rounded-3xl ${video.content ? "" : "border shadow-[0_18px_50px_rgba(28,25,23,.18)]"}`}
+            style={
+                {
+                    left: x,
+                    top: y,
+                    width: node.width,
+                    height: node.height,
+                    background: "transparent",
+                    borderColor: theme.node.stroke,
+                    "--batch-from-x": `${-x}px`,
+                    "--batch-from-y": `${-y}px`,
+                    "--batch-from-rotate": `${4 + index * 2}deg`,
+                    animation: `canvas-batch-child-in 320ms ${index * 35}ms cubic-bezier(.2,.85,.18,1) both`,
+                } as React.CSSProperties
+            }
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+        >
+            {video.content ? <VideoPlayerSurface playerId={`${node.id}:${video.id}`} title={node.title} content={video.content} storageKey={video.storageKey} durationMs={video.durationMs} /> : <VideoSlotStatus video={video} />}
+            {video.content ? (
+                <div className="pointer-events-none absolute inset-x-2 top-2 z-30 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
+                    <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), onDownload())}>
+                        <Download className="size-3 shrink-0" />
+                        <span className="truncate">{t("common.download")}</span>
+                    </button>
+                    <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("canvas.node.createCopy")} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), onDuplicate())}>
+                        <Copy className="size-3 shrink-0" />
+                        <span className="truncate">{t("canvas.node.createCopy")}</span>
+                    </button>
+                    <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("canvas.node.setPrimaryVideo")} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), onSetPrimary())}>
+                        <Star className="size-3 shrink-0" style={{ color: selectionBlue }} />
+                        <span className="truncate">{t("canvas.node.setPrimaryVideo")}</span>
+                    </button>
+                </div>
+            ) : null}
+            {video.status === "error" ? <BatchFailureActions memoryTask={node.metadata?.generationRecovery === "memory"} placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
+        </div>
+    );
+}
+
+function VideoSlotStatus({ video, nodeId }: { video?: CanvasNodeVideo; nodeId?: string }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const { t } = useTranslation();
+    const hint = useConnectionStore((state) => (nodeId ? state.taskHints[nodeId] : undefined));
+    const failed = video?.status === "error";
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
+            {failed ? <span className="text-xs leading-5">{video.errorDetails || t("canvas.node.failed")}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
+            {!failed ? <span className="text-[10px] tracking-[0.2em]">{hint?.phase === "submitting" ? "提交中" : t("canvas.node.generating")}</span> : null}
+            {!failed && hint?.warning ? (
+                <span className="max-w-[220px] px-3 text-center text-[10px] leading-4" style={{ color: theme.node.muted }}>
+                    {hint.warning}
+                </span>
+            ) : null}
         </div>
     );
 }
@@ -975,10 +1118,10 @@ function ImageContent({
     scale,
     onToggleBatch,
     onSetBatchPrimary,
-    onDuplicateBatchImage,
-    onDownloadBatchImage,
-    onRetryBatchImage,
-    onDeleteBatchImage,
+    onDuplicateBatchItem,
+    onDownloadBatchItem,
+    onRetryBatchItem,
+    onDeleteBatchItem,
     onViewBatchImage,
 }: {
     node: CanvasNodeData;
@@ -986,10 +1129,10 @@ function ImageContent({
     scale: number;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: (imageId: string) => void;
-    onDuplicateBatchImage?: (imageId: string) => void;
-    onDownloadBatchImage?: (imageId: string) => void;
-    onRetryBatchImage?: (imageId: string) => void;
-    onDeleteBatchImage?: (imageId: string) => void;
+    onDuplicateBatchItem?: (imageId: string) => void;
+    onDownloadBatchItem?: (imageId: string) => void;
+    onRetryBatchItem?: (imageId: string) => void;
+    onDeleteBatchItem?: (imageId: string) => void;
     onViewBatchImage?: (imageId: string) => void;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -1016,7 +1159,7 @@ function ImageContent({
             {batchExpanded
                 ? images
                       .filter((image) => image.id !== primaryImageId)
-                      .map((image, index) => <ExpandedImageCard key={image.id} node={node} image={image} index={index} scale={scale} onView={() => onViewBatchImage?.(image.id)} onSetPrimary={() => onSetBatchPrimary?.(image.id)} onDuplicate={() => onDuplicateBatchImage?.(image.id)} onDownload={() => onDownloadBatchImage?.(image.id)} onRetry={() => onRetryBatchImage?.(image.id)} onDelete={() => onDeleteBatchImage?.(image.id)} />)
+                      .map((image, index) => <ExpandedImageCard key={image.id} node={node} image={image} index={index} scale={scale} onView={() => onViewBatchImage?.(image.id)} onSetPrimary={() => onSetBatchPrimary?.(image.id)} onDuplicate={() => onDuplicateBatchItem?.(image.id)} onDownload={() => onDownloadBatchItem?.(image.id)} onRetry={() => onRetryBatchItem?.(image.id)} onDelete={() => onDeleteBatchItem?.(image.id)} />)
                 : null}
             <div className="h-full w-full overflow-hidden rounded-3xl">
                 {primaryContent ? (
@@ -1035,9 +1178,9 @@ function ImageContent({
                     <ImageSlotStatus image={primaryImage} />
                 )}
             </div>
-            {primaryImage?.status === "error" ? <BatchImageFailureActions memoryTask={node.metadata?.generationRecovery === "memory"} placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
+            {primaryImage?.status === "error" ? <BatchFailureActions memoryTask={node.metadata?.generationRecovery === "memory"} placement="left" onRetry={() => onRetryBatchItem?.(primaryImage.id)} onDelete={() => onDeleteBatchItem?.(primaryImage.id)} /> : null}
             {primaryImage?.content ? (
-                <button type="button" className="pointer-events-none absolute left-2.5 top-2.5 z-30 flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium opacity-0 shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02] group-hover/node:pointer-events-auto group-hover/node:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownloadBatchImage?.(primaryImage.id))}>
+                <button type="button" className="pointer-events-none absolute left-2.5 top-2.5 z-30 flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium opacity-0 shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02] group-hover/node:pointer-events-auto group-hover/node:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownloadBatchItem?.(primaryImage.id))}>
                     <Download className="size-3" />
                     {t("common.download")}
                 </button>
@@ -1128,21 +1271,21 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                     </button>
                 </div>
             ) : null}
-            {image.status === "error" ? <BatchImageFailureActions memoryTask={node.metadata?.generationRecovery === "memory"} placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
+            {image.status === "error" ? <BatchFailureActions memoryTask={node.metadata?.generationRecovery === "memory"} placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
         </div>
     );
 }
 
-function BatchImageFailureActions({ placement, onRetry, onDelete, memoryTask }: { placement: "left" | "right"; onRetry: () => void; onDelete: () => void; memoryTask?: boolean }) {
+function BatchFailureActions({ placement, onRetry, onDelete, memoryTask }: { placement: "left" | "right"; onRetry: () => void; onDelete: () => void; memoryTask?: boolean }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     return (
         <div className={`absolute top-3 z-30 flex items-center gap-1.5 ${placement === "left" ? "left-3" : "right-3"}`}>
-            <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onRetry())}>
+            <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), onRetry())}>
                 <RefreshCw className="size-3.5" />
                 {t(memoryTask ? "canvas.node.queryOriginalTask" : "canvas.node.retry")}
             </button>
-            <button type="button" className="grid size-8 place-items-center rounded-lg border shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onDelete())} aria-label={t("common.delete")} title={t("common.delete")}>
+            <button type="button" className="grid size-8 place-items-center rounded-lg border shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), onDelete())} aria-label={t("common.delete")} title={t("common.delete")}>
                 <Trash2 className="size-3.5" />
             </button>
         </div>

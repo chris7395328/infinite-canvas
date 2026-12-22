@@ -20,6 +20,7 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import { normalizeImageQualityForModel } from "@/lib/image-quality";
 import { resolveGeminiMusicAudioInput } from "@/lib/gemini-audio";
+import { getVideoGenerationCount } from "@/lib/canvas/canvas-generation-helpers";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -127,7 +128,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, isPreparing, onP
                     ) : mode === "video" ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={changeVideoConfig} />
+                            <CanvasVideoSettingsPopover config={config} count={getVideoGenerationCount(node.metadata?.videoCount)} onCountChange={(videoCount) => onConfigChange(node.id, { videoCount })} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={changeVideoConfig} />
                         </>
                     ) : mode === "audio" ? (
                         <>
