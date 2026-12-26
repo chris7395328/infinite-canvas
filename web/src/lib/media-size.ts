@@ -43,6 +43,7 @@ export const videoRatioOptions = [
     { value: "auto", width: 0, height: 0 },
 ] as const;
 
+export const DEFAULT_VIDEO_RATIO = "16:9";
 export const VIDEO_SECONDS_MIN = 4;
 export const VIDEO_SECONDS_MAX = 30;
 

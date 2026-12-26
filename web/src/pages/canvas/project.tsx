@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Group, Video } from "lucide-react";
@@ -18,7 +18,7 @@ import { resolveModelChannel } from "@/stores/use-config-store";
 import { CanvasAudioInputsContext, audioReferencesFromInputs } from "@/components/canvas/canvas-audio-inputs";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, isVolcengineSeedance25, resolveModelRequestConfig, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { cachedImageUrlFor, ensureImagePreview, getImageBlob, isImageStorageKey, notifyImageSources, previewUrlFor, releaseAllImageUrls, resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImageBlob, getImagePreviewRevision, isImageStorageKey, notifyImageSources, previewUrlFor, releaseAllImageUrls, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { ensureVideoPoster, getMediaBlob, isMediaStorageKey, openMediaUrl, releaseAllMediaUrls, resolveMediaUrl, subscribeVideoPosters, uploadMediaFile, videoPosterUrlFor, type UploadedFile } from "@/services/file-storage";
 import { activeCanvasVideoStorageKeys, deactivateCanvasVideo, releaseAllCanvasVideos, releaseIdleCanvasVideos } from "@/lib/canvas/video-playback-pool";
 import { nanoid } from "nanoid";
@@ -57,7 +57,7 @@ import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasGenerationHistoryModal } from "@/components/canvas/canvas-generation-history-modal";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushPendingCanvasStore, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -374,6 +374,7 @@ function InfiniteCanvasPage() {
     const [preparingNodeIds, setPreparingNodeIds] = useState<Set<string>>(() => new Set());
     const videoPollIdsRef = useRef(new Set<string>());
     const pasteSeqRef = useRef(0);
+    const flushNextPersistRef = useRef(false);
 
     const createHistoryEntry = useCallback(
         (): CanvasHistoryEntry => ({
@@ -389,7 +390,7 @@ function InfiniteCanvasPage() {
 
     const cleanupCanvasFiles = useCallback(
         (extra?: unknown) => {
-            cleanupAssetImages({ extra, history: historyRef.current, lastHistory: lastHistoryRef.current });
+            cleanupAssetImages({ extra, liveNodesRef: nodesRef, history: historyRef.current, lastHistory: lastHistoryRef.current });
         },
         [cleanupAssetImages],
     );
@@ -804,6 +805,10 @@ function InfiniteCanvasPage() {
     useEffect(() => {
         if (!projectLoaded || loadedProjectRef.current !== projectId || historyPausedRef.current) return;
         updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
+        if (flushNextPersistRef.current) {
+            flushNextPersistRef.current = false;
+            void flushPendingCanvasStore();
+        }
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
 
     useEffect(() => {
@@ -1893,7 +1898,12 @@ function InfiniteCanvasPage() {
             metadata: imageMetadata(image),
         };
 
-        setNodes((prev) => [...prev, newNode]);
+        flushNextPersistRef.current = true;
+        setNodes((prev) => {
+            const next = [...prev, newNode];
+            nodesRef.current = next;
+            return next;
+        });
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
         setDialogNodeId(id);
@@ -1903,18 +1913,23 @@ function InfiniteCanvasPage() {
         const video = await uploadMediaFile(file, "video");
         const size = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
         const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        setNodes((prev) => [
-            ...prev,
-            {
-                id,
-                type: CanvasNodeType.Video,
-                title: file.name,
-                position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
-                width: size.width,
-                height: size.height,
-                metadata: videoMetadata(video),
-            },
-        ]);
+        flushNextPersistRef.current = true;
+        setNodes((prev) => {
+            const next = [
+                ...prev,
+                {
+                    id,
+                    type: CanvasNodeType.Video,
+                    title: file.name,
+                    position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
+                    width: size.width,
+                    height: size.height,
+                    metadata: videoMetadata(video),
+                },
+            ];
+            nodesRef.current = next;
+            return next;
+        });
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
         setDialogNodeId(id);
@@ -1938,11 +1953,16 @@ function InfiniteCanvasPage() {
                 width: spec.width, height: spec.height,
                 metadata: audioMetadata(audio),
             };
-            setNodes((prev) => replaceId ? prev.map((item) => item.id !== replaceId ? item : {
-                ...node,
-                position: { x: item.position.x + (item.width - node.width) / 2, y: item.position.y + (item.height - node.height) / 2 },
-                metadata: { ...node.metadata, groupId: item.metadata?.groupId },
-            }) : [...prev, node]);
+            flushNextPersistRef.current = true;
+            setNodes((prev) => {
+                const next = replaceId ? prev.map((item) => item.id !== replaceId ? item : {
+                    ...node,
+                    position: { x: item.position.x + (item.width - node.width) / 2, y: item.position.y + (item.height - node.height) / 2 },
+                    metadata: { ...node.metadata, groupId: item.metadata?.groupId },
+                }) : [...prev, node];
+                nodesRef.current = next;
+                return next;
+            });
             if (!replaceId || nodesRef.current.some((item) => item.id === replaceId)) {
                 setSelectedNodeIds(new Set([id]));
                 setSelectedConnectionId(null);
@@ -2429,6 +2449,7 @@ function InfiniteCanvasPage() {
     useEffect(() => {
         const handleVisibilityChange = () => {
             if (document.visibilityState === "hidden") {
+                void flushPendingCanvasStore();
                 releaseIdleCanvasVideos();
                 const keepMedia = assetStoreProtectedKeys();
                 for (const key of activeCanvasVideoStorageKeys()) keepMedia.add(key);
@@ -2438,9 +2459,14 @@ function InfiniteCanvasPage() {
                 notifyImageSources();
             }
         };
+        const handlePageHide = () => {
+            void flushPendingCanvasStore();
+        };
         document.addEventListener("visibilitychange", handleVisibilityChange);
+        window.addEventListener("pagehide", handlePageHide);
         return () => {
             document.removeEventListener("visibilitychange", handleVisibilityChange);
+            window.removeEventListener("pagehide", handlePageHide);
             releaseAllCanvasVideos();
             const keep = assetStoreProtectedKeys();
             releaseAllMediaUrls(keep);
@@ -4452,6 +4478,7 @@ function assetStoreProtectedKeys() {
 }
 
 function useResolvedImageTarget(storageKey?: string, content?: string) {
+    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [url, setUrl] = useState("");
     useEffect(() => {
         setUrl("");
@@ -4460,6 +4487,7 @@ function useResolvedImageTarget(storageKey?: string, content?: string) {
             if (!isImageStorageKey(content)) setUrl(content);
             return;
         }
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
         let alive = true;
         void resolveImageUrl(storageKey, isImageStorageKey(content) ? "" : content).then((resolved) => {
             if (alive) setUrl(resolved);
@@ -4467,7 +4495,7 @@ function useResolvedImageTarget(storageKey?: string, content?: string) {
         return () => {
             alive = false;
         };
-    }, [storageKey, content]);
+    }, [storageKey, content, sourceRevision]);
     if (!content) return "";
     if (!storageKey) return isImageStorageKey(content) ? "" : content;
     return url || cachedImageUrlFor(storageKey) || "";

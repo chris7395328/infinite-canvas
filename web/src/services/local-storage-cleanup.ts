@@ -3,7 +3,7 @@ import localforage from "localforage";
 import { collectMediaStorageKeys, cleanupMediaFiles } from "@/services/file-storage";
 import { collectImageStorageKeys, cleanupImageFiles } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushPendingCanvasStore, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { backgroundTasks } from "@/services/api/background-tasks";
 
 const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
@@ -21,6 +21,7 @@ export type LocalStorageCleanupResult = {
  * so workbench history never points at a missing local Blob.
  */
 export async function cleanupUnreferencedHistoryFiles(): Promise<LocalStorageCleanupResult> {
+    await flushPendingCanvasStore();
     const liveData = {
         projects: useCanvasStore.getState().projects,
         assets: useAssetStore.getState().assets,

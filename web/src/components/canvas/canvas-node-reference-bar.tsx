@@ -31,7 +31,7 @@ export function CanvasNodeReferenceBar({ nodeId, nodes, connectedNodes, onDiscon
 function ReferenceItem({ node, onRemove }: { node: CanvasNodeData; onRemove: () => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
     const resource = getNodeDefinition(node.type)?.resource?.(node);
     const storageKey = node.metadata?.storageKey;
@@ -44,13 +44,14 @@ function ReferenceItem({ node, onRemove }: { node: CanvasNodeData; onRemove: () 
     const videoPoster = isVideo ? videoPosterUrlFor(storageKey) : undefined;
     useEffect(() => {
         if (!storageKey) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
         if (isImage) {
             if (!imagePreview && !imageChecked) void ensureImagePreview(storageKey);
             else if (imageChecked && !imagePreview && !imageCached) void resolveImageUrl(storageKey);
         } else if (isVideo && !videoPoster) {
             void ensureVideoPoster(storageKey);
         }
-    }, [storageKey, isImage, isVideo, imagePreview, imageChecked, imageCached, videoPoster]);
+    }, [storageKey, isImage, isVideo, imagePreview, imageChecked, imageCached, videoPoster, sourceRevision]);
     const imageThumb = isImage ? (storageKey ? imagePreview || imageCached : isImageStorageKey(content) ? undefined : content) : undefined;
     const Icon = isImage ? ImageIcon : isVideo ? Video : resource?.kind === "audio" || node.type === CanvasNodeType.Audio ? Music2 : resource?.kind === "text" || node.type === CanvasNodeType.Text ? FileText : Puzzle;
     return (

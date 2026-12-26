@@ -14,6 +14,7 @@ import type { VideoSettingsKey } from "@/components/video-settings-panel";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { normalizeImageQualityForModel } from "@/lib/image-quality";
+import { DEFAULT_VIDEO_RATIO } from "@/lib/media-size";
 import { getVideoGenerationCount } from "@/lib/canvas/canvas-generation-helpers";
 
 type CanvasConfigNodePanelProps = {
@@ -49,7 +50,10 @@ export function CanvasConfigNodePanel({ node, isRunning, isPreparing, inputSumma
                         size="small"
                         className="canvas-config-mode !rounded-md !p-0.5"
                         value={mode}
-                        onChange={(value) => onConfigChange(node.id, { generationMode: value as CanvasGenerationMode })}
+                        onChange={(value) => {
+                            const nextMode = value as CanvasGenerationMode;
+                            onConfigChange(node.id, nextMode === "video" && mode !== "video" ? { generationMode: nextMode, size: DEFAULT_VIDEO_RATIO } : { generationMode: nextMode });
+                        }}
                         options={[
                             {
                                 value: "image",
@@ -164,7 +168,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
         gptImage: node.metadata?.gptImage ?? globalConfig.gptImage,
-        size: node.metadata?.size || globalConfig.size || defaultConfig.size,
+        size: mode === "video" ? (node.metadata?.size || DEFAULT_VIDEO_RATIO) : (node.metadata?.size || globalConfig.size || defaultConfig.size),
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
         videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,

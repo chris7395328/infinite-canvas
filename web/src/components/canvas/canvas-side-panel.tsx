@@ -536,7 +536,7 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
 }
 
 function SidePanelImageThumb({ node, iconClassName }: { node: CanvasNodeData; iconClassName: string }) {
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const storageKey = node.metadata?.storageKey;
     const content = node.metadata?.content;
     const preview = previewUrlFor(storageKey);
@@ -544,9 +544,10 @@ function SidePanelImageThumb({ node, iconClassName }: { node: CanvasNodeData; ic
     const checked = isImagePreviewChecked(storageKey);
     useEffect(() => {
         if (!storageKey) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
         if (!preview && !checked) void ensureImagePreview(storageKey);
         else if (checked && !preview && !cached) void resolveImageUrl(storageKey);
-    }, [storageKey, preview, checked, cached]);
+    }, [storageKey, preview, checked, cached, sourceRevision]);
     const src = storageKey ? preview || cached : isImageStorageKey(content) ? undefined : content;
     return src ? <img src={src} alt={node.title} className="size-full object-cover" /> : <ImageIcon className={`${iconClassName} opacity-60`} />;
 }

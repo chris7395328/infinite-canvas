@@ -12,6 +12,7 @@ const objectUrls = new Map<string, string>();
 const posterUrls = new Map<string, string>();
 const posterReady = new Set<string>();
 const pendingPosters = new Set<string>();
+const inFlightMediaKeys = new Set<string>();
 const posterListeners = new Set<() => void>();
 let posterRevision = 0;
 let posterQueue: Promise<unknown> = Promise.resolve();
@@ -148,7 +149,12 @@ async function deleteVideoPoster(storageKey: string) {
 export async function uploadMediaFile(input: string | Blob, prefix = "file", options?: { knownAudioDurationMs?: number; deferAudioMetadata?: boolean; onAudioMetadata?: (storageKey: string, durationMs?: number) => void }): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
     const storageKey = `${prefix}:${nanoid()}`;
-    await store.setItem(storageKey, blob);
+    inFlightMediaKeys.add(storageKey);
+    try {
+        await store.setItem(storageKey, blob);
+    } finally {
+        inFlightMediaKeys.delete(storageKey);
+    }
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     if (blob.type.startsWith("audio/") && options?.knownAudioDurationMs !== undefined) {
@@ -209,10 +215,28 @@ export async function cleanupUnusedMedia(usedData: unknown) {
 /** Remove audio/video files and video posters that are not referenced by the supplied live data. */
 export async function cleanupMediaFiles(usedKeys: Iterable<string>) {
     const used = new Set(usedKeys);
+    for (const key of inFlightMediaKeys) used.add(key);
     const { generationResourceKeys } = await import("@/stores/use-generation-resource-store");
     for (const key of await generationResourceKeys()) used.add(key);
     const { backgroundTasks } = await import("@/services/api/background-tasks");
     collectMediaStorageKeys(await backgroundTasks(undefined, true), used);
+    try {
+        const [{ localForageStorage }, { useCanvasStore }] = await Promise.all([
+            import("@/lib/localforage-storage"),
+            import("@/stores/canvas/use-canvas-store"),
+        ]);
+        const raw = await Promise.resolve(localForageStorage.getItem("infinite-canvas:canvas_store")).catch(() => null);
+        if (raw) {
+            const parsed = JSON.parse(raw) as { state?: { projects?: Array<{ id?: string }> } };
+            const deletedIds = new Set(useCanvasStore.getState().deletedProjects.map((project) => project.id));
+            for (const project of parsed?.state?.projects || []) {
+                if (project?.id && deletedIds.has(project.id)) continue;
+                collectMediaStorageKeys(project, used);
+            }
+        }
+    } catch {
+        // Ignore malformed persisted canvas state during cleanup.
+    }
     const unused: string[] = [];
     let bytes = 0;
     await store.iterate((value, key) => {

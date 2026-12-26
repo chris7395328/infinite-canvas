@@ -53,9 +53,9 @@ export async function createImageThumbnail(blob: Blob, maxEdge = CANVAS_IMAGE_PR
     const context = canvas.getContext("2d");
     if (!context) {
         bitmap.close();
-        return undefined;
+        throw new Error("Thumbnail canvas context unavailable");
     }
     context.drawImage(bitmap, 0, 0, width, height);
     bitmap.close();
-    return new Promise<Blob | undefined>((resolve) => canvas.toBlob((result) => resolve(result || undefined), "image/webp", 0.86));
+    return new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => (result ? resolve(result) : reject(new Error("Thumbnail encode failed"))), "image/webp", 0.86));
 }

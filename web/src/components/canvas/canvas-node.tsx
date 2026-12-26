@@ -7,7 +7,7 @@ import { atHighlightStyle, splitAtMentions } from "@/lib/canvas/at-mention-highl
 import { formatBytes } from "@/lib/image-utils";
 import { audioWaveform } from "@/lib/audio-editing";
 import { needsOriginalImage } from "@/lib/image-thumbnail";
-import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, invalidateImageUrl, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
 import { ensureVideoPoster, getVideoPosterRevision, isMediaStorageKey, openMediaUrl, subscribeVideoPosters, videoPosterUrlFor } from "@/services/file-storage";
 import { activateCanvasVideo, deactivateCanvasVideo, getVideoPlaybackPoolRevision, isCanvasVideoActive, setCanvasVideoPlaying, subscribeVideoPlaybackPool } from "@/lib/canvas/video-playback-pool";
 import { loadCanvasAudio } from "@/services/audio-editing";
@@ -1086,7 +1086,7 @@ function useCanvasImageSource({
     renderedHeight: number;
     scale: number;
 }) {
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const isGif = mimeType === "image/gif";
     const preview = storageKey && !isGif ? previewUrlFor(storageKey) : undefined;
     const cachedOriginal = storageKey ? cachedImageUrlFor(storageKey) : undefined;
@@ -1104,7 +1104,7 @@ function useCanvasImageSource({
         if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
         if (!isGif && !preview && !previewChecked) void ensureImagePreview(storageKey);
         if (wantOriginal && !cachedOriginal) void resolveImageUrl(storageKey);
-    }, [storageKey, content, isGif, preview, previewChecked, wantOriginal, cachedOriginal]);
+    }, [storageKey, content, isGif, preview, previewChecked, wantOriginal, cachedOriginal, sourceRevision]);
 
     if (!content) return undefined;
     if (!storageKey) return isImageStorageKey(content) ? undefined : content;
@@ -1143,8 +1143,9 @@ function ImageContent({
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
     const primaryContent = primaryImage?.content || node.metadata?.content;
+    const primaryStorageKey = primaryImage?.storageKey || node.metadata?.storageKey;
     const primarySource = useCanvasImageSource({
-        storageKey: primaryImage?.storageKey || node.metadata?.storageKey,
+        storageKey: primaryStorageKey,
         content: primaryContent,
         mimeType: primaryImage?.mimeType || node.metadata?.mimeType,
         naturalWidth: primaryImage?.naturalWidth || node.metadata?.naturalWidth,
@@ -1153,6 +1154,10 @@ function ImageContent({
         renderedHeight: node.height,
         scale,
     });
+    const retriedUrlRef = useRef("");
+    useEffect(() => {
+        retriedUrlRef.current = "";
+    }, [primaryStorageKey]);
 
     return (
         <BatchFrame batchCount={batchCount} batchExpanded={batchExpanded}>
@@ -1169,6 +1174,11 @@ function ImageContent({
                             alt={node.title}
                             draggable={false}
                             onDragStart={(event) => event.preventDefault()}
+                            onError={() => {
+                                if (!primaryStorageKey || !primarySource?.startsWith("blob:") || retriedUrlRef.current === primarySource) return;
+                                retriedUrlRef.current = primarySource;
+                                invalidateImageUrl(primaryStorageKey, primarySource);
+                            }}
                             className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                         />
                     ) : (
@@ -1228,6 +1238,10 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
         renderedHeight: node.height,
         scale,
     });
+    const retriedUrlRef = useRef("");
+    useEffect(() => {
+        retriedUrlRef.current = "";
+    }, [image.storageKey]);
 
     return (
         <div
@@ -1254,7 +1268,11 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? source ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <div className="h-full w-full" style={{ background: theme.node.fill }} /> : <ImageSlotStatus image={image} />}
+            {image.content ? source ? <img src={source} alt={node.title} draggable={false} onError={() => {
+                if (!image.storageKey || !source?.startsWith("blob:") || retriedUrlRef.current === source) return;
+                retriedUrlRef.current = source;
+                invalidateImageUrl(image.storageKey, source);
+            }} className="pointer-events-none h-full w-full select-none object-contain" /> : <div className="h-full w-full" style={{ background: theme.node.fill }} /> : <ImageSlotStatus image={image} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>

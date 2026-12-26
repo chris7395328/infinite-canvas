@@ -77,6 +77,12 @@ export async function flushCanvasStore() {
     await pendingWrite;
 }
 
+/** Flush only when this tab has an unpersisted debounced write, avoiding stale overwrites across tabs. */
+export async function flushPendingCanvasStore() {
+    if (!saveTimer) return;
+    await flushCanvasStore();
+}
+
 export const useCanvasStore = create<CanvasStore>()(
     persist(
         (set, get) => ({

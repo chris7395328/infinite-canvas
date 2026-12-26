@@ -3,8 +3,9 @@ import { isSeedance25AssetsScript, seedanceSeriesCapabilities } from "@/lib/scri
 import { tencentVodCapabilities } from "@/lib/tencent-vod";
 import { imageFileExtension } from "@/lib/gpt-image";
 import i18n from "@/i18n";
-import { resolveImageUrl, storedImageKeys, uploadImage } from "@/services/image-storage";
-import { storedMediaKeys } from "@/services/file-storage";
+import { getImageBlob, resolveImageUrl, storedImageKeys, uploadImage } from "@/services/image-storage";
+import { getMediaBlob, storedMediaKeys } from "@/services/file-storage";
+import { DEFAULT_VIDEO_RATIO } from "@/lib/media-size";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
@@ -101,44 +102,57 @@ export function markNodesWithDeletedStorageKeys(nodes: CanvasNodeData[], deleted
 }
 
 export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
-    const [mediaKeys, imageKeys] = await Promise.all([storedMediaKeys(), storedImageKeys()]);
+    const [mediaKeys, imageKeys] = await Promise.all([
+        storedMediaKeys().catch(() => new Set<string>()),
+        storedImageKeys().catch(() => new Set<string>()),
+    ]);
+    const hasImage = async (key: string) => imageKeys.has(key) || Boolean(await getImageBlob(key).catch(() => null));
+    const hasMedia = async (key: string) => mediaKeys.has(key) || Boolean(await getMediaBlob(key).catch(() => null));
+    const clearMissingError = <T extends { status?: string; errorDetails?: string }>(target: T): T =>
+        target.status === "error" && target.errorDetails === MISSING_LOCAL_FILE_ERROR
+            ? { ...target, status: "success", errorDetails: undefined }
+            : target;
     return Promise.all(
         nodes.map(async (node) => {
             const metadata = node.metadata;
             const content = metadata?.content;
             if (node.type === CanvasNodeType.Audio && metadata?.storageKey) {
-                if (!mediaKeys.has(metadata.storageKey)) return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
-                return { ...node, metadata: { ...metadata, content: metadata.storageKey } };
+                if (!(await hasMedia(metadata.storageKey))) return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR } };
+                return { ...node, metadata: clearMissingError({ ...metadata, content: metadata.storageKey }) };
             }
             if (node.type === CanvasNodeType.Video && metadata) {
-                const videos = (metadata.videos || []).map((video) => {
-                    if (!video.storageKey) return video;
-                    if (!mediaKeys.has(video.storageKey)) return { ...video, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
-                    return { ...video, content: video.storageKey };
-                });
+                const videos = await Promise.all(
+                    (metadata.videos || []).map(async (video) => {
+                        if (!video.storageKey) return video;
+                        if (!(await hasMedia(video.storageKey))) return { ...video, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
+                        return clearMissingError({ ...video, content: video.storageKey });
+                    }),
+                );
                 if (metadata.storageKey) {
-                    if (!mediaKeys.has(metadata.storageKey)) {
+                    if (!(await hasMedia(metadata.storageKey))) {
                         if (videos.length > 1) return { ...node, metadata: { ...metadata, content: "", videos } };
                         return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR, ...(videos.length ? { videos } : {}) } };
                     }
-                    return { ...node, metadata: { ...metadata, content: metadata.storageKey, ...(videos.length ? { videos } : {}) } };
+                    return { ...node, metadata: clearMissingError({ ...metadata, content: metadata.storageKey, ...(videos.length ? { videos } : {}) }) };
                 }
                 if (videos.length) return { ...node, metadata: { ...metadata, videos } };
                 return node;
             }
             if (node.type !== CanvasNodeType.Image || !metadata || (!content && !metadata.storageKey && !metadata.images?.length)) return node;
-            const images = (metadata.images || []).map((image) => {
-                if (!image.storageKey) return image;
-                if (!imageKeys.has(image.storageKey)) return { ...image, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
-                return { ...image, content: image.storageKey };
-            });
+            const images = await Promise.all(
+                (metadata.images || []).map(async (image) => {
+                    if (!image.storageKey) return image;
+                    if (!(await hasImage(image.storageKey))) return { ...image, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR };
+                    return clearMissingError({ ...image, content: image.storageKey });
+                }),
+            );
             if (metadata.storageKey) {
-                if (!imageKeys.has(metadata.storageKey)) {
+                if (!(await hasImage(metadata.storageKey))) {
                     if (images.length > 1) return { ...node, metadata: { ...metadata, content: "", images } };
                     return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: MISSING_LOCAL_FILE_ERROR, ...(images.length ? { images } : {}) } };
                 }
 
-                return { ...node, metadata: { ...metadata, content: metadata.storageKey, ...(images.length ? { images } : {}) } };
+                return { ...node, metadata: clearMissingError({ ...metadata, content: metadata.storageKey, ...(images.length ? { images } : {}) }) };
             }
             if (images.length) return { ...node, metadata: { ...metadata, images } };
             if (!content?.startsWith("data:image/")) return node;
@@ -209,7 +223,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         gptImage: node?.metadata?.gptImage ?? config.gptImage,
         geminiAspectRatio: node?.metadata?.geminiAspectRatio ?? config.geminiAspectRatio,
         geminiThinkingLevel: node?.metadata?.geminiThinkingLevel ?? config.geminiThinkingLevel,
-        size: vodAdaptive ? "auto" : node?.metadata?.size || config.size || defaultConfig.size,
+        size: vodAdaptive ? "auto" : mode === "video" ? (node?.metadata?.size || DEFAULT_VIDEO_RATIO) : (node?.metadata?.size || config.size || defaultConfig.size),
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: seriesEdit ? "0" : vodAdaptive && taskType === "edit" ? "-1" : node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
         vquality: vod?.draft && draft ? "480" : node?.metadata?.vquality || config.vquality || defaultConfig.vquality,

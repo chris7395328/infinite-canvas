@@ -20,6 +20,7 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import { normalizeImageQualityForModel } from "@/lib/image-quality";
 import { resolveGeminiMusicAudioInput } from "@/lib/gemini-audio";
+import { DEFAULT_VIDEO_RATIO } from "@/lib/media-size";
 import { getVideoGenerationCount } from "@/lib/canvas/canvas-generation-helpers";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
@@ -204,7 +205,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         gptImage: node.metadata?.gptImage ?? globalConfig.gptImage,
         geminiAspectRatio: node.metadata?.geminiAspectRatio ?? globalConfig.geminiAspectRatio,
         geminiThinkingLevel: node.metadata?.geminiThinkingLevel ?? globalConfig.geminiThinkingLevel,
-        size: node.metadata?.size || globalConfig.size || defaultConfig.size,
+        size: mode === "video" ? (node.metadata?.size || DEFAULT_VIDEO_RATIO) : (node.metadata?.size || globalConfig.size || defaultConfig.size),
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
         videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,

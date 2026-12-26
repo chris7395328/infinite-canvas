@@ -23,8 +23,11 @@ const objectUrls = new Map<string, string>();
 const previewUrls = new Map<string, string>();
 const previewReady = new Set<string>();
 const pendingPreviews = new Set<string>();
+const inFlightImageKeys = new Set<string>();
+const pendingResolves = new Map<string, Promise<string | null>>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
+let releaseEpoch = 0;
 let previewQueue: Promise<unknown> = Promise.resolve();
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -53,14 +56,23 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
 }
 
 async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<UploadedImage> {
-    if (blob.type.split(";")[0] === "image/svg+xml") blob = new Blob([sanitizeSvg(await blob.text())], { type: "image/svg+xml" });
+    if (blob.type.split(";")[0] === "image/svg+xml") {
+        blob = new Blob([sanitizeSvg(await blob.text())], { type: "image/svg+xml" });
+    } else {
+        const buffer = await blob.arrayBuffer();
+        if (!buffer.byteLength) throw new Error(i18n.t("common.imageReadFailed"));
+        blob = new Blob([buffer], { type: blob.type || "" });
+    }
     const storageKey = `image:${nanoid()}`;
     const url = URL.createObjectURL(blob);
+    inFlightImageKeys.add(storageKey);
     try {
         const meta = await loadImageMeta(url, options);
         if (!meta) throw new Error(i18n.t("common.imageReadFailed"));
         throwIfAborted(options?.signal);
         await store.setItem(storageKey, blob);
+        const persisted = await store.getItem<Blob>(storageKey);
+        if (!persisted || persisted.size !== blob.size) throw new Error(i18n.t("common.imageReadFailed"));
         throwIfAborted(options?.signal);
         objectUrls.set(storageKey, url);
         await storeImagePreview(storageKey, blob);
@@ -69,6 +81,8 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         URL.revokeObjectURL(url);
         await store.removeItem(storageKey).catch(() => undefined);
         throw error;
+    } finally {
+        inFlightImageKeys.delete(storageKey);
     }
 }
 
@@ -162,6 +176,7 @@ export function cachedImageUrlFor(storageKey?: string) {
 }
 
 export function releaseAllImageUrls(keepKeys?: ReadonlySet<string>) {
+    releaseEpoch += 1;
     let changed = false;
     for (const [key, url] of Array.from(objectUrls.entries())) {
         if (keepKeys?.has(key)) continue;
@@ -176,12 +191,42 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
-    if (!blob) return fallback;
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    notifyPreviewListeners();
-    return url;
+    let task = pendingResolves.get(storageKey);
+    if (!task) {
+        const epoch = releaseEpoch;
+        task = (async () => {
+            const blob = await store.getItem<Blob>(storageKey);
+            const already = objectUrls.get(storageKey);
+            if (already) return already;
+            if (!blob) return null;
+            if (epoch !== releaseEpoch && typeof document !== "undefined" && document.visibilityState === "hidden") return null;
+            const url = URL.createObjectURL(blob);
+            objectUrls.set(storageKey, url);
+            notifyPreviewListeners();
+            return url;
+        })().finally(() => {
+            if (pendingResolves.get(storageKey) === task) pendingResolves.delete(storageKey);
+        });
+        pendingResolves.set(storageKey, task);
+    }
+    return (await task) ?? fallback;
+}
+
+export function invalidateImageUrl(storageKey?: string, failedUrl?: string) {
+    if (!storageKey || !failedUrl) return;
+    const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
+    if (objectUrls.get(storageKey) === failedUrl) {
+        URL.revokeObjectURL(failedUrl);
+        objectUrls.delete(storageKey);
+        notifyPreviewListeners();
+        if (visible) void resolveImageUrl(storageKey);
+    } else if (previewUrls.get(storageKey) === failedUrl) {
+        URL.revokeObjectURL(failedUrl);
+        previewUrls.delete(storageKey);
+        previewReady.delete(storageKey);
+        notifyPreviewListeners();
+        if (visible) void resolveImageUrl(storageKey);
+    }
 }
 
 export async function getImageBlob(storageKey: string) {
@@ -250,7 +295,14 @@ function queueImagePreview(storageKey: string) {
 }
 
 async function storeImagePreview(storageKey: string, original: Blob) {
-    const preview = await createImageThumbnail(original).catch(() => undefined);
+    let preview: Blob | undefined;
+    try {
+        preview = await createImageThumbnail(original);
+    } catch {
+        previewReady.add(storageKey);
+        notifyPreviewListeners();
+        return undefined;
+    }
     await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
     previewReady.add(storageKey);
     if (preview) return cacheImagePreview(storageKey, preview);
@@ -332,10 +384,28 @@ export async function cleanupUnusedImages(usedData: unknown) {
 /** Remove image files and previews that are not referenced by the supplied live data. */
 export async function cleanupImageFiles(usedKeys: Iterable<string>) {
     const used = new Set(usedKeys);
+    for (const key of inFlightImageKeys) used.add(key);
     const { generationResourceKeys } = await import("@/stores/use-generation-resource-store");
     for (const key of await generationResourceKeys()) used.add(key);
     const { backgroundTasks } = await import("@/services/api/background-tasks");
     collectImageStorageKeys(await backgroundTasks(undefined, true), used);
+    try {
+        const [{ localForageStorage }, { useCanvasStore }] = await Promise.all([
+            import("@/lib/localforage-storage"),
+            import("@/stores/canvas/use-canvas-store"),
+        ]);
+        const raw = await Promise.resolve(localForageStorage.getItem("infinite-canvas:canvas_store")).catch(() => null);
+        if (raw) {
+            const parsed = JSON.parse(raw) as { state?: { projects?: Array<{ id?: string }> } };
+            const deletedIds = new Set(useCanvasStore.getState().deletedProjects.map((project) => project.id));
+            for (const project of parsed?.state?.projects || []) {
+                if (project?.id && deletedIds.has(project.id)) continue;
+                collectImageStorageKeys(project, used);
+            }
+        }
+    } catch {
+        // Ignore malformed persisted canvas state during cleanup.
+    }
     const unused: string[] = [];
     let bytes = 0;
     await store.iterate((value, key) => {

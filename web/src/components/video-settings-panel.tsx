@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { computeVideoSize, DEFAULT_VIDEO_RATIO, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { getVideoGenerationCount } from "@/lib/canvas/canvas-generation-helpers";
 import { isVolcengineSeedance25, modelOptionName, resolveModelRequestConfig, resolveModelScript, seedanceModelVersion, type AiConfig } from "@/stores/use-config-store";
 import { isSeedance25AssetsScript, seedanceSeriesCapabilities } from "@/lib/script-video-profile";
@@ -73,9 +73,9 @@ export function VideoSettingsPanel({ config, onConfigChange, count, onCountChang
     const allowedResolutions = series ? resolutionOptions.filter((item) => series.resolutions.includes(item.value)) : vod ? vod.resolutions.map((value) => ({ value, label: value === "1440" ? "2K" : value === "2160" ? "4K" : value + "P" })) : isOmni ? omniResolutionOptions : manualSeedance25 ? manual25ResolutionOptions : isSeedance20Fast ? resolutionOptions.filter((item) => item.value !== "1080") : resolutionOptions;
     const requestedResolution = parseVideoResolution(config.vquality);
     const resolution = isDraft ? "480" : allowedResolutions.some((item) => item.value === requestedResolution) ? requestedResolution : vod?.resolutions[1] || "720";
-    const selectedRatio = inferVideoRatio(config.size || "auto");
+    const selectedRatio = inferVideoRatio(config.size || DEFAULT_VIDEO_RATIO);
     const fixedDimensions = Boolean(series) || isVod || isOmni || isSeedance20 || isSeedance25;
-    const dimensions = readVideoDimensions(fixedDimensions ? computeVideoSize(resolution, selectedRatio === "auto" ? "16:9" : selectedRatio) : config.size || "auto", resolution, selectedRatio);
+    const dimensions = readVideoDimensions(fixedDimensions ? computeVideoSize(resolution, selectedRatio === "auto" ? DEFAULT_VIDEO_RATIO : selectedRatio) : config.size || DEFAULT_VIDEO_RATIO, resolution, selectedRatio);
     const applySize = (nextResolution: string, ratio: string) => {
         onConfigChange("vquality", nextResolution);
         onConfigChange("size", computeVideoSize(nextResolution, ratio));
@@ -265,7 +265,7 @@ export function videoResolutionLabel(value: string) {
 }
 
 export function videoSizeLabel(value: string) {
-    const ratio = inferVideoRatio(value);
+    const ratio = inferVideoRatio(value || DEFAULT_VIDEO_RATIO);
     return ratio === "auto" ? i18n.t("settingsPanels.video.adaptive") : ratio;
 }
 
@@ -286,7 +286,7 @@ export function normalizeVideoModeValue(value: string | undefined) {
 export function normalizeVideoSizeValue(value: string, resolution = "720") {
     if (value === "auto") return "auto";
     if (/^\d+x\d+$/.test(value || "")) return value;
-    const ratio = inferVideoRatio(value);
+    const ratio = inferVideoRatio(value || DEFAULT_VIDEO_RATIO);
     return ratio === "auto" ? "auto" : computeVideoSize(resolution, ratio);
 }
 
