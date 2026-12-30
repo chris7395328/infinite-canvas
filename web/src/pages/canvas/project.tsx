@@ -18,7 +18,7 @@ import { resolveModelChannel } from "@/stores/use-config-store";
 import { CanvasAudioInputsContext, audioReferencesFromInputs } from "@/components/canvas/canvas-audio-inputs";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, isVolcengineSeedance25, resolveModelRequestConfig, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { cachedImageUrlFor, ensureImagePreview, getImageBlob, getImagePreviewRevision, isImageStorageKey, notifyImageSources, previewUrlFor, releaseAllImageUrls, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImageBlob, getImageKeyRevision, isImageStorageKey, notifyImageSources, previewUrlFor, releaseAllImageUrls, resolveImageUrl, subscribeImageKey, uploadImage } from "@/services/image-storage";
 import { ensureVideoPoster, getMediaBlob, isMediaStorageKey, openMediaUrl, releaseAllMediaUrls, resolveMediaUrl, subscribeVideoPosters, uploadMediaFile, videoPosterUrlFor, type UploadedFile } from "@/services/file-storage";
 import { activeCanvasVideoStorageKeys, deactivateCanvasVideo, releaseAllCanvasVideos, releaseIdleCanvasVideos } from "@/lib/canvas/video-playback-pool";
 import { nanoid } from "nanoid";
@@ -306,7 +306,7 @@ function InfiniteCanvasPage() {
     const updateProject = useCanvasStore((state) => state.updateProject);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
-    const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
+    const currentProjectTitle = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.title);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
     const [connections, setConnections] = useState<CanvasConnection[]>([]);
@@ -374,7 +374,7 @@ function InfiniteCanvasPage() {
     const [preparingNodeIds, setPreparingNodeIds] = useState<Set<string>>(() => new Set());
     const videoPollIdsRef = useRef(new Set<string>());
     const pasteSeqRef = useRef(0);
-    const flushNextPersistRef = useRef(false);
+    const hasPendingBgTasksRef = useRef(false);
 
     const createHistoryEntry = useCallback(
         (): CanvasHistoryEntry => ({
@@ -411,6 +411,7 @@ function InfiniteCanvasPage() {
         const started = (event: Event) => {
             const detail = (event as CustomEvent<{ projectId: string; nodeId: string }>).detail;
             if (detail.projectId !== projectId) return;
+            hasPendingBgTasksRef.current = true;
             setNodes((prev) => prev.map((node) => node.id === detail.nodeId ? { ...node, metadata: { ...node.metadata, generationRecovery: "memory" } } : node));
             if (!notified) message.info("已启用后台内存生成：刷新后可继续取回，浏览器保存成功后释放。未领取保留24小时；容器重启会丢失。", 8);
             notified = true;
@@ -665,6 +666,7 @@ function InfiniteCanvasPage() {
 
         const restore = async () => {
             const tasks = await backgroundTasks(projectId);
+            hasPendingBgTasksRef.current = tasks.length > 0;
             let restored = project.nodes;
             let restoredConnections = project.connections;
             for (const task of tasks) {
@@ -760,7 +762,12 @@ function InfiniteCanvasPage() {
     }, [projectLoaded, projectId, message]);
 
     useEffect(() => {
-        if (projectLoaded && loadedProjectRef.current === projectId) void acknowledgeSavedBackgroundTasks(projectId, nodes).catch(() => message.warning("素材已保存，但后台内存释放失败；刷新后会再次确认，最晚24小时清理。"));
+        if (!projectLoaded || loadedProjectRef.current !== projectId || !hasPendingBgTasksRef.current) return;
+        void acknowledgeSavedBackgroundTasks(projectId, nodes)
+            .then((remaining) => {
+                if (remaining === 0) hasPendingBgTasksRef.current = false;
+            })
+            .catch(() => message.warning("素材已保存，但后台内存释放失败；刷新后会再次确认，最晚24小时清理。"));
     }, [nodes, projectLoaded, projectId, message]);
 
     useEffect(() => {
@@ -805,10 +812,6 @@ function InfiniteCanvasPage() {
     useEffect(() => {
         if (!projectLoaded || loadedProjectRef.current !== projectId || historyPausedRef.current) return;
         updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
-        if (flushNextPersistRef.current) {
-            flushNextPersistRef.current = false;
-            void flushPendingCanvasStore();
-        }
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
 
     useEffect(() => {
@@ -1130,9 +1133,12 @@ function InfiniteCanvasPage() {
     }, [connections, nodes]);
     const mentionReferencesByNodeId = useMemo(() => {
         const map = new Map<string, ReturnType<typeof buildNodeMentionReferences>>();
-        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections)));
+        nodes.forEach((node) => {
+            if (node.type === CanvasNodeType.Text || node.id === dialogNodeId) map.set(node.id, buildNodeMentionReferences(node, nodes, connections));
+            else map.set(node.id, EMPTY_REFERENCES);
+        });
         return map;
-    }, [connections, nodes]);
+    }, [connections, dialogNodeId, nodes]);
     const connectedNodesByNodeId = useMemo(() => {
         const map = new Map<string, CanvasNodeData[]>();
         connections.forEach((connection) => {
@@ -1147,7 +1153,7 @@ function InfiniteCanvasPage() {
     const referenceConnectedNodeIds = useMemo(() => new Set([referencePickerNodeId, ...(referencePickerNodeId ? connectedNodesByNodeId.get(referencePickerNodeId)?.flatMap((node) => node.type === CanvasNodeType.Group ? [node.id, ...getGroupResourceNodes(node.id, nodes).map((child) => child.id)] : [node.id]) || [] : [])].filter((id): id is string => Boolean(id))), [connectedNodesByNodeId, nodes, referencePickerNodeId]);
     const { applyAgentOps } = useAgentBridge({
         projectId,
-        title: currentProject?.title,
+        title: currentProjectTitle,
         nodes,
         connections,
         selectedNodeIds,
@@ -1885,9 +1891,24 @@ function InfiniteCanvasPage() {
     }, [finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove, setConnecting, stopConnectionPan]);
 
     const createImageFileNode = useCallback(async (file: File, position: Position) => {
-        const image = await uploadImage(file);
+        let createdNodeId = "";
+        const image = await uploadImage(file, {
+            backgroundPersist: true,
+            onPersistError: (storageKey) => {
+                const details = "图片写入本地缓存失败，请检查浏览器存储空间后重新粘贴";
+                message.error(details);
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === createdNodeId || node.metadata?.storageKey === storageKey
+                            ? { ...node, metadata: { ...node.metadata, content: "", status: NODE_STATUS_ERROR, errorDetails: details } }
+                            : node,
+                    ),
+                );
+            },
+        });
         const size = fitNodeSize(image.width, image.height);
         const id = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        createdNodeId = id;
         const newNode: CanvasNodeData = {
             id,
             type: CanvasNodeType.Image,
@@ -1898,7 +1919,6 @@ function InfiniteCanvasPage() {
             metadata: imageMetadata(image),
         };
 
-        flushNextPersistRef.current = true;
         setNodes((prev) => {
             const next = [...prev, newNode];
             nodesRef.current = next;
@@ -1907,13 +1927,12 @@ function InfiniteCanvasPage() {
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
         setDialogNodeId(id);
-    }, []);
+    }, [message]);
 
     const createVideoFileNode = useCallback(async (file: File, position: Position) => {
         const video = await uploadMediaFile(file, "video");
         const size = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
         const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        flushNextPersistRef.current = true;
         setNodes((prev) => {
             const next = [
                 ...prev,
@@ -1953,7 +1972,6 @@ function InfiniteCanvasPage() {
                 width: spec.width, height: spec.height,
                 metadata: audioMetadata(audio),
             };
-            flushNextPersistRef.current = true;
             setNodes((prev) => {
                 const next = replaceId ? prev.map((item) => item.id !== replaceId ? item : {
                     ...node,
@@ -2464,9 +2482,11 @@ function InfiniteCanvasPage() {
         };
         document.addEventListener("visibilitychange", handleVisibilityChange);
         window.addEventListener("pagehide", handlePageHide);
+        window.addEventListener("beforeunload", handlePageHide);
         return () => {
             document.removeEventListener("visibilitychange", handleVisibilityChange);
             window.removeEventListener("pagehide", handlePageHide);
+            window.removeEventListener("beforeunload", handlePageHide);
             releaseAllCanvasVideos();
             const keep = assetStoreProtectedKeys();
             releaseAllMediaUrls(keep);
@@ -3026,9 +3046,9 @@ function InfiniteCanvasPage() {
     );
 
     const startTitleEditing = useCallback(() => {
-        setTitleDraft(currentProject?.title || t("canvas.projectPage.untitledCanvas"));
+        setTitleDraft(currentProjectTitle || t("canvas.projectPage.untitledCanvas"));
         setTitleEditing(true);
-    }, [currentProject?.title, t]);
+    }, [currentProjectTitle, t]);
 
     const finishTitleEditing = useCallback(() => {
         const nextTitle = titleDraft.trim();
@@ -4136,7 +4156,7 @@ function InfiniteCanvasPage() {
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
-                    title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
+                    title={currentProjectTitle || t("canvas.projectPage.untitledCanvas")}
                     titleDraft={titleDraft}
                     isTitleEditing={titleEditing}
                     onTitleDraftChange={setTitleDraft}
@@ -4210,7 +4230,9 @@ function InfiniteCanvasPage() {
                         ) : connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
                     </svg>
 
-                    {visibleNodes.map((node) => (
+                    {visibleNodes.map((node) => {
+                        const showPanel = !isNodeResizing && dialogNodeId === node.id && !selectionBox && !getNodeDefinition(node.type)?.hidePanel;
+                        return (
                         <CanvasNode
                             key={node.id}
                             data={node}
@@ -4221,7 +4243,7 @@ function InfiniteCanvasPage() {
                             isConnectionTarget={connectionTargetNodeId === node.id}
                             isConnecting={Boolean(connectingParams)}
                             referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node, nodes) ? "disabled" : "available"}
-                            showPanel={!isNodeResizing && dialogNodeId === node.id && !selectionBox && !getNodeDefinition(node.type)?.hidePanel}
+                            showPanel={showPanel}
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
                             batchExpanded={expandedBatchNodeIds.has(node.id)}
@@ -4229,8 +4251,8 @@ function InfiniteCanvasPage() {
                             mentionReferences={mentionReferencesByNodeId.get(node.id) || EMPTY_REFERENCES}
                             pluginHost={pluginHost}
                             registryVersion={nodeRegistryVersion}
-                            renderPanel={renderNodePanel}
-                            renderNodeContent={renderNodeContentPanel}
+                            renderPanel={showPanel ? renderNodePanel : undefined}
+                            renderNodeContent={node.type === CanvasNodeType.Config ? renderNodeContentPanel : undefined}
                             onMouseDown={handleNodeMouseDown}
                             onSelectCapture={handleNodeSelectCapture}
                             onHoverStart={handleNodeHoverStart}
@@ -4252,7 +4274,8 @@ function InfiniteCanvasPage() {
                             onSelectReference={selectNodeReference}
                             onContextMenu={handleNodeContextMenu}
                         />
-                    ))}
+                        );
+                    })}
 
                     {selectionBox ? (
                         <svg
@@ -4478,15 +4501,26 @@ function assetStoreProtectedKeys() {
 }
 
 function useResolvedImageTarget(storageKey?: string, content?: string) {
-    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const activeKey = storageKey && content ? storageKey : undefined;
+    const subscribeKey = useCallback((listener: () => void) => subscribeImageKey(activeKey, listener), [activeKey]);
+    const getKeySnapshot = useCallback(() => getImageKeyRevision(activeKey), [activeKey]);
+    const sourceRevision = useSyncExternalStore(subscribeKey, getKeySnapshot);
     const [url, setUrl] = useState("");
     useEffect(() => {
-        setUrl("");
-        if (!content) return;
-        if (!storageKey) {
-            if (!isImageStorageKey(content)) setUrl(content);
+        if (!content) {
+            setUrl("");
             return;
         }
+        if (!storageKey) {
+            setUrl(isImageStorageKey(content) ? "" : content);
+            return;
+        }
+        const cached = cachedImageUrlFor(storageKey);
+        if (cached) {
+            setUrl(cached);
+            return;
+        }
+        setUrl("");
         if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
         let alive = true;
         void resolveImageUrl(storageKey, isImageStorageKey(content) ? "" : content).then((resolved) => {

@@ -7,7 +7,7 @@ import { atHighlightStyle, splitAtMentions } from "@/lib/canvas/at-mention-highl
 import { formatBytes } from "@/lib/image-utils";
 import { audioWaveform } from "@/lib/audio-editing";
 import { needsOriginalImage } from "@/lib/image-thumbnail";
-import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, invalidateImageUrl, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImageKeyRevision, invalidateImageUrl, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImageKey } from "@/services/image-storage";
 import { ensureVideoPoster, getVideoPosterRevision, isMediaStorageKey, openMediaUrl, subscribeVideoPosters, videoPosterUrlFor } from "@/services/file-storage";
 import { activateCanvasVideo, deactivateCanvasVideo, getVideoPlaybackPoolRevision, isCanvasVideoActive, setCanvasVideoPlaying, subscribeVideoPlaybackPool } from "@/lib/canvas/video-playback-pool";
 import { loadCanvasAudio } from "@/services/audio-editing";
@@ -1086,7 +1086,9 @@ function useCanvasImageSource({
     renderedHeight: number;
     scale: number;
 }) {
-    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const subscribeKey = useCallback((listener: () => void) => subscribeImageKey(storageKey, listener), [storageKey]);
+    const getKeySnapshot = useCallback(() => getImageKeyRevision(storageKey), [storageKey]);
+    const sourceRevision = useSyncExternalStore(subscribeKey, getKeySnapshot);
     const isGif = mimeType === "image/gif";
     const preview = storageKey && !isGif ? previewUrlFor(storageKey) : undefined;
     const cachedOriginal = storageKey ? cachedImageUrlFor(storageKey) : undefined;

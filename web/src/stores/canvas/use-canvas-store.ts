@@ -44,7 +44,28 @@ const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects" | "deletedProjects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
-let pendingWrite: Promise<unknown> = Promise.resolve();
+let writeInFlight: Promise<unknown> | null = null;
+let dirtyWhileWriting = false;
+
+function runCoalescedWrite(): Promise<unknown> {
+    if (writeInFlight) {
+        dirtyWhileWriting = true;
+        return writeInFlight;
+    }
+    writeInFlight = (async () => {
+        do {
+            dirtyWhileWriting = false;
+            const { projects, deletedProjects } = useCanvasStore.getState();
+            const serialized = JSON.stringify({ state: { projects, deletedProjects }, version: 0 });
+            await localForageStorage.setItem(CANVAS_STORE_KEY, serialized);
+        } while (dirtyWhileWriting);
+    })()
+        .catch(() => undefined)
+        .finally(() => {
+            writeInFlight = null;
+        });
+    return writeInFlight;
+}
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
@@ -54,14 +75,14 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         queuedPersistState = parsed.state as PersistedCanvasState;
         return parsed;
     },
-    setItem: (name, value) => {
+    setItem: (_name, value) => {
         const nextState = value.state as PersistedCanvasState;
         if (queuedPersistState && queuedPersistState.projects === nextState.projects && queuedPersistState.deletedProjects === nextState.deletedProjects) return;
         queuedPersistState = nextState;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            pendingWrite = pendingWrite.catch(() => undefined).then(() => localForageStorage.setItem(name, JSON.stringify(value)));
+            void runCoalescedWrite();
         }, 400);
     },
     removeItem: (name) => localForageStorage.removeItem(name),
@@ -71,16 +92,17 @@ const canvasStorage: PersistStorage<CanvasStore> = {
 export async function flushCanvasStore() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
-    const { projects, deletedProjects } = useCanvasStore.getState();
-    const value = JSON.stringify({ state: { projects, deletedProjects }, version: 0 });
-    pendingWrite = pendingWrite.catch(() => undefined).then(() => localForageStorage.setItem(CANVAS_STORE_KEY, value));
-    await pendingWrite;
+    await runCoalescedWrite();
+    while (writeInFlight) await writeInFlight;
 }
 
 /** Flush only when this tab has an unpersisted debounced write, avoiding stale overwrites across tabs. */
 export async function flushPendingCanvasStore() {
-    if (!saveTimer) return;
-    await flushCanvasStore();
+    if (saveTimer !== null) {
+        await flushCanvasStore();
+        return;
+    }
+    if (writeInFlight) await writeInFlight;
 }
 
 export const useCanvasStore = create<CanvasStore>()(

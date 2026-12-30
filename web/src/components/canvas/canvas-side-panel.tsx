@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Empty, Input, Popconfirm, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, LayoutGrid, ListChecks, Music2, Plus, Rows3, Search, Settings2, Square, Trash2, Type, Video } from "lucide-react";
@@ -13,7 +13,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { PromptDetailDialog } from "@/pages/prompts/components/prompt-detail-dialog";
 import { fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
 import { ensureVideoPoster, getVideoPosterRevision, subscribeVideoPosters, uploadMediaFile, videoPosterUrlFor } from "@/services/file-storage";
-import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImageKeyRevision, getImagePreviewRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImageKey, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
@@ -144,7 +144,6 @@ function nodePreviewText(node: CanvasNodeData) {
 function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [keyword, setKeyword] = useState("");
     const [typeFilter, setTypeFilter] = useState<string>("all");
     const [selectMode, setSelectMode] = useState(false);
@@ -536,8 +535,10 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
 }
 
 function SidePanelImageThumb({ node, iconClassName }: { node: CanvasNodeData; iconClassName: string }) {
-    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const storageKey = node.metadata?.storageKey;
+    const subscribeKey = useCallback((listener: () => void) => subscribeImageKey(storageKey, listener), [storageKey]);
+    const getKeySnapshot = useCallback(() => getImageKeyRevision(storageKey), [storageKey]);
+    const sourceRevision = useSyncExternalStore(subscribeKey, getKeySnapshot);
     const content = node.metadata?.content;
     const preview = previewUrlFor(storageKey);
     const cached = cachedImageUrlFor(storageKey);

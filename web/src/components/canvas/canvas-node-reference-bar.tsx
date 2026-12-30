@@ -1,12 +1,12 @@
 import { FileText, Image as ImageIcon, Music2, Plus, Puzzle, Video, X } from "lucide-react";
 import { Popover } from "antd";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
-import { cachedImageUrlFor, ensureImagePreview, getImagePreviewRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureImagePreview, getImageKeyRevision, isImagePreviewChecked, isImageStorageKey, previewUrlFor, resolveImageUrl, subscribeImageKey } from "@/services/image-storage";
 import { ensureVideoPoster, getVideoPosterRevision, isMediaStorageKey, openMediaUrl, subscribeVideoPosters, videoPosterUrlFor } from "@/services/file-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
@@ -31,12 +31,15 @@ export function CanvasNodeReferenceBar({ nodeId, nodes, connectedNodes, onDiscon
 function ReferenceItem({ node, onRemove }: { node: CanvasNodeData; onRemove: () => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     useSyncExternalStore(subscribeVideoPosters, getVideoPosterRevision);
     const resource = getNodeDefinition(node.type)?.resource?.(node);
     const storageKey = node.metadata?.storageKey;
     const isImage = resource?.kind === "image" || node.type === CanvasNodeType.Image;
     const isVideo = resource?.kind === "video" || node.type === CanvasNodeType.Video;
+    const activeImageKey = isImage ? storageKey : undefined;
+    const subscribeKey = useCallback((listener: () => void) => subscribeImageKey(activeImageKey, listener), [activeImageKey]);
+    const getKeySnapshot = useCallback(() => getImageKeyRevision(activeImageKey), [activeImageKey]);
+    const sourceRevision = useSyncExternalStore(subscribeKey, getKeySnapshot);
     const content = node.metadata?.content || resource?.url;
     const imagePreview = isImage ? previewUrlFor(storageKey) : undefined;
     const imageChecked = isImage && isImagePreviewChecked(storageKey);

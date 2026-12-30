@@ -3,7 +3,7 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
-import { createImageThumbnail } from "@/lib/image-thumbnail";
+import { CANVAS_IMAGE_PREVIEW_MAX_EDGE, createImageThumbnail } from "@/lib/image-thumbnail";
 import { sanitizeSvg } from "@/lib/safe-svg";
 
 export type UploadedImage = {
@@ -24,10 +24,17 @@ const previewUrls = new Map<string, string>();
 const previewReady = new Set<string>();
 const pendingPreviews = new Set<string>();
 const inFlightImageKeys = new Set<string>();
+const pendingImageBlobs = new Map<string, Blob>();
+const pendingImageWrites = new Map<string, Promise<void>>();
+const cancelledImageWrites = new Set<string>();
 const pendingResolves = new Map<string, Promise<string | null>>();
 const previewListeners = new Set<() => void>();
+const keyListeners = new Map<string, Set<() => void>>();
+const keyRevisions = new Map<string, number>();
 let previewRevision = 0;
+let globalRevision = 0;
 let releaseEpoch = 0;
+let imageWriteQueue: Promise<unknown> = Promise.resolve();
 let previewQueue: Promise<unknown> = Promise.resolve();
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -38,7 +45,11 @@ const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
 
 type StoredImagePreview = { version: number; blob?: Blob };
 
-type ImageReadOptions = { signal?: AbortSignal };
+type ImageReadOptions = {
+    signal?: AbortSignal;
+    backgroundPersist?: boolean;
+    onPersistError?: (storageKey: string, error: unknown) => void;
+};
 
 export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
     if (typeof input !== "string") return storeImage(input, options);
@@ -70,19 +81,63 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         const meta = await loadImageMeta(url, options);
         if (!meta) throw new Error(i18n.t("common.imageReadFailed"));
         throwIfAborted(options?.signal);
+        const mimeType = blob.type.startsWith("image/") ? blob.type : "";
+        const needsPreview = !(mimeType === "image/gif" || mimeType === "image/svg+xml" || (meta.width <= CANVAS_IMAGE_PREVIEW_MAX_EDGE && meta.height <= CANVAS_IMAGE_PREVIEW_MAX_EDGE));
+        if (options?.backgroundPersist) {
+            objectUrls.set(storageKey, url);
+            pendingImageBlobs.set(storageKey, blob);
+            if (!needsPreview) previewReady.add(storageKey);
+            let writeTask: Promise<void> = Promise.resolve();
+            writeTask = imageWriteQueue
+                .catch(() => undefined)
+                .then(async () => {
+                    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                    if (cancelledImageWrites.has(storageKey)) return;
+                    await store.setItem(storageKey, blob);
+                    const persisted = await store.getItem<Blob>(storageKey);
+                    if (!persisted || persisted.size !== blob.size) throw new Error(i18n.t("common.imageReadFailed"));
+                    if (cancelledImageWrites.has(storageKey)) {
+                        await store.removeItem(storageKey).catch(() => undefined);
+                        return;
+                    }
+                    pendingImageBlobs.delete(storageKey);
+                    if (needsPreview) queueImagePreview(storageKey);
+                })
+                .catch(async (error) => {
+                    pendingImageBlobs.delete(storageKey);
+                    const cachedUrl = objectUrls.get(storageKey);
+                    if (cachedUrl) {
+                        URL.revokeObjectURL(cachedUrl);
+                        objectUrls.delete(storageKey);
+                    }
+                    await store.removeItem(storageKey).catch(() => undefined);
+                    notifyKeyListeners(storageKey);
+                    if (!cancelledImageWrites.has(storageKey)) options.onPersistError?.(storageKey, error);
+                })
+                .finally(() => {
+                    inFlightImageKeys.delete(storageKey);
+                    cancelledImageWrites.delete(storageKey);
+                    if (pendingImageWrites.get(storageKey) === writeTask) pendingImageWrites.delete(storageKey);
+                });
+            imageWriteQueue = writeTask;
+            pendingImageWrites.set(storageKey, writeTask);
+            return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType };
+        }
         await store.setItem(storageKey, blob);
         const persisted = await store.getItem<Blob>(storageKey);
         if (!persisted || persisted.size !== blob.size) throw new Error(i18n.t("common.imageReadFailed"));
         throwIfAborted(options?.signal);
         objectUrls.set(storageKey, url);
-        await storeImagePreview(storageKey, blob);
-        return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type.startsWith("image/") ? blob.type : "" };
+        if (!needsPreview) previewReady.add(storageKey);
+        else queueImagePreview(storageKey);
+        return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType };
     } catch (error) {
         URL.revokeObjectURL(url);
+        inFlightImageKeys.delete(storageKey);
         await store.removeItem(storageKey).catch(() => undefined);
         throw error;
     } finally {
-        inFlightImageKeys.delete(storageKey);
+        if (!pendingImageWrites.has(storageKey)) inFlightImageKeys.delete(storageKey);
     }
 }
 
@@ -163,12 +218,20 @@ export function isImageStorageKey(value?: string) {
 }
 
 export async function storedImageKeys() {
-    if (typeof store.keys === "function") return new Set(await store.keys());
-    const keys = new Set<string>();
-    await store.iterate((_, key) => {
-        keys.add(key);
-    });
+    let keys: Set<string>;
+    if (typeof store.keys === "function") keys = new Set(await store.keys());
+    else {
+        keys = new Set<string>();
+        await store.iterate((_, key) => {
+            keys.add(key);
+        });
+    }
+    for (const key of pendingImageBlobs.keys()) keys.add(key);
     return keys;
+}
+
+export async function flushPendingImageWrites() {
+    await Promise.allSettled(Array.from(pendingImageWrites.values()));
 }
 
 export function cachedImageUrlFor(storageKey?: string) {
@@ -184,7 +247,7 @@ export function releaseAllImageUrls(keepKeys?: ReadonlySet<string>) {
         objectUrls.delete(key);
         changed = true;
     }
-    if (changed) notifyPreviewListeners();
+    if (changed) notifyAllListeners();
 }
 
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
@@ -195,14 +258,14 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!task) {
         const epoch = releaseEpoch;
         task = (async () => {
-            const blob = await store.getItem<Blob>(storageKey);
+            const blob = pendingImageBlobs.get(storageKey) || (await store.getItem<Blob>(storageKey));
             const already = objectUrls.get(storageKey);
             if (already) return already;
             if (!blob) return null;
             if (epoch !== releaseEpoch && typeof document !== "undefined" && document.visibilityState === "hidden") return null;
             const url = URL.createObjectURL(blob);
             objectUrls.set(storageKey, url);
-            notifyPreviewListeners();
+            notifyKeyListeners(storageKey);
             return url;
         })().finally(() => {
             if (pendingResolves.get(storageKey) === task) pendingResolves.delete(storageKey);
@@ -218,18 +281,20 @@ export function invalidateImageUrl(storageKey?: string, failedUrl?: string) {
     if (objectUrls.get(storageKey) === failedUrl) {
         URL.revokeObjectURL(failedUrl);
         objectUrls.delete(storageKey);
-        notifyPreviewListeners();
+        notifyKeyListeners(storageKey);
         if (visible) void resolveImageUrl(storageKey);
     } else if (previewUrls.get(storageKey) === failedUrl) {
         URL.revokeObjectURL(failedUrl);
         previewUrls.delete(storageKey);
         previewReady.delete(storageKey);
-        notifyPreviewListeners();
+        notifyKeyListeners(storageKey);
         if (visible) void resolveImageUrl(storageKey);
     }
 }
 
 export async function getImageBlob(storageKey: string) {
+    const pending = pendingImageBlobs.get(storageKey);
+    if (pending) return pending;
     return store.getItem<Blob>(storageKey);
 }
 
@@ -254,25 +319,65 @@ export function getImagePreviewRevision() {
     return previewRevision;
 }
 
-export function notifyImageSources() {
-    notifyPreviewListeners();
+export function subscribeImageKey(storageKey: string | undefined, listener: () => void) {
+    if (!storageKey) return () => {};
+    let listeners = keyListeners.get(storageKey);
+    if (!listeners) {
+        listeners = new Set();
+        keyListeners.set(storageKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+        const current = keyListeners.get(storageKey);
+        if (!current) return;
+        current.delete(listener);
+        if (!current.size) keyListeners.delete(storageKey);
+    };
 }
 
-function notifyPreviewListeners() {
+export function getImageKeyRevision(storageKey: string | undefined) {
+    if (!storageKey) return 0;
+    return globalRevision + (keyRevisions.get(storageKey) || 0);
+}
+
+export function notifyImageSources() {
+    notifyAllListeners();
+}
+
+function notifyKeyListeners(storageKey: string) {
+    keyRevisions.set(storageKey, (keyRevisions.get(storageKey) || 0) + 1);
+    previewRevision += 1;
+    keyListeners.get(storageKey)?.forEach((listener) => listener());
+    previewListeners.forEach((listener) => listener());
+}
+
+function notifyAllListeners() {
+    globalRevision += 1;
     previewRevision += 1;
     previewListeners.forEach((listener) => listener());
+    keyListeners.forEach((listeners) => listeners.forEach((listener) => listener()));
+}
+
+function yieldToIdle() {
+    return new Promise<void>((resolve) => {
+        if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+            window.requestIdleCallback(() => resolve());
+        } else {
+            setTimeout(resolve, 0);
+        }
+    });
 }
 
 export async function ensureImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;
     const cached = previewUrls.get(storageKey);
     if (cached) return cached;
-    if (previewReady.has(storageKey)) return undefined;
+    if (previewReady.has(storageKey) || pendingPreviews.has(storageKey) || pendingImageWrites.has(storageKey)) return undefined;
     const stored = await previewStore.getItem<StoredImagePreview>(storageKey).catch(() => null);
     if (stored?.version === IMAGE_PREVIEW_VERSION) {
         previewReady.add(storageKey);
         if (stored.blob) return cacheImagePreview(storageKey, stored.blob);
-        notifyPreviewListeners();
+        notifyKeyListeners(storageKey);
         return undefined;
     }
     queueImagePreview(storageKey);
@@ -285,6 +390,8 @@ function queueImagePreview(storageKey: string) {
     pendingPreviews.add(storageKey);
     previewQueue = previewQueue
         .then(async () => {
+            await yieldToIdle();
+            if (previewUrls.has(storageKey) || previewReady.has(storageKey)) return;
             const original = await getImageBlob(storageKey);
             if (original) await storeImagePreview(storageKey, original);
         })
@@ -300,13 +407,13 @@ async function storeImagePreview(storageKey: string, original: Blob) {
         preview = await createImageThumbnail(original);
     } catch {
         previewReady.add(storageKey);
-        notifyPreviewListeners();
+        notifyKeyListeners(storageKey);
         return undefined;
     }
     await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
     previewReady.add(storageKey);
     if (preview) return cacheImagePreview(storageKey, preview);
-    notifyPreviewListeners();
+    notifyKeyListeners(storageKey);
     return undefined;
 }
 
@@ -315,7 +422,7 @@ function cacheImagePreview(storageKey: string, preview: Blob) {
     if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
-    notifyPreviewListeners();
+    notifyKeyListeners(storageKey);
     return url;
 }
 
@@ -325,7 +432,7 @@ async function deleteImagePreview(storageKey: string) {
     if (url) {
         URL.revokeObjectURL(url);
         previewUrls.delete(storageKey);
-        notifyPreviewListeners();
+        notifyKeyListeners(storageKey);
     }
     await previewStore.removeItem(storageKey).catch(() => undefined);
 }
@@ -338,7 +445,7 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
     if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
-    notifyPreviewListeners();
+    notifyKeyListeners(storageKey);
     return url;
 }
 
@@ -359,6 +466,9 @@ export async function deleteStoredImages(keys: Iterable<string>) {
     const protectedKeys = new Set(await generationResourceKeys());
     await Promise.all(
         Array.from(new Set(keys)).filter((key) => !protectedKeys.has(key)).map(async (key) => {
+            if (pendingImageWrites.has(key)) cancelledImageWrites.add(key);
+            pendingImageBlobs.delete(key);
+            inFlightImageKeys.delete(key);
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);

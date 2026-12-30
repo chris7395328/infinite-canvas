@@ -163,7 +163,9 @@ export async function acknowledgeBackgroundTask(task: BackgroundTask, saved: Can
 }
 
 export async function acknowledgeSavedBackgroundTasks(projectId: string, nodes: CanvasNodeData[]) {
-    for (const task of await backgroundTasks(projectId)) {
+    const tasks = await backgroundTasks(projectId);
+    let remaining = tasks.length;
+    for (const task of tasks) {
         if (acknowledging.has(task.id)) continue;
         const node = nodes.find((item) => item.id === task.nodeId);
         if (!node) continue;
@@ -178,9 +180,11 @@ export async function acknowledgeSavedBackgroundTasks(projectId: string, nodes: 
             if (persistedItem?.status === "success" && persistedItem.content) {
                 await flushCanvasStore();
                 await forgetBackgroundTask(task.id);
+                remaining -= 1;
             }
         } finally { acknowledging.delete(task.id); }
     }
+    return remaining;
 }
 
 const acknowledging = new Set<string>();

@@ -3,6 +3,8 @@ import { afterAll, expect, mock, test } from "bun:test";
 const stores = new Map<string, Map<string, unknown>>();
 let omitFromKeys = new Set<string>();
 let getItemCalls = new Map<string, number>();
+let onAppStateSet: ((key: string, value: unknown) => Promise<void> | void) | null = null;
+let onImageFilesSet: ((key: string, value: unknown) => Promise<void> | void) | null = null;
 
 function getStoreMap(name: string) {
     let map = stores.get(name);
@@ -21,6 +23,8 @@ const createInstance = ({ storeName }: { storeName: string }) => {
             return data.get(key) ?? null;
         },
         setItem: async (key: string, value: unknown) => {
+            if (storeName === "app_state" && onAppStateSet) await onAppStateSet(key, value);
+            if (storeName === "image_files" && onImageFilesSet) await onImageFilesSet(key, value);
             data.set(key, value);
         },
         removeItem: async (key: string) => {
@@ -39,6 +43,7 @@ mock.module("localforage", () => ({
         createInstance,
         getItem: async (key: string) => getStoreMap("app_state").get(key) ?? null,
         setItem: async (key: string, value: unknown) => {
+            if (onAppStateSet) await onAppStateSet(key, value);
             getStoreMap("app_state").set(key, value);
         },
         removeItem: async (key: string) => {
@@ -104,12 +109,13 @@ afterAll(() => {
     }
 });
 
-const { uploadImage, getImageBlob, resolveImageUrl, invalidateImageUrl, releaseAllImageUrls, cachedImageUrlFor, cleanupImageFiles } = await import("../src/services/image-storage");
+const { uploadImage, getImageBlob, storedImageKeys, imageToDataUrl, resolveImageUrl, invalidateImageUrl, releaseAllImageUrls, cachedImageUrlFor, cleanupImageFiles, flushPendingImageWrites, subscribeImageKey, getImageKeyRevision, notifyImageSources } = await import("../src/services/image-storage");
 const { buildGenerationConfig, hydrateCanvasImages, MISSING_LOCAL_FILE_ERROR } = await import("../src/lib/canvas/canvas-generation-helpers");
 const { createCanvasNode } = await import("../src/lib/canvas/canvas-node-factory");
 const { videoSizeLabel, normalizeVideoSizeValue } = await import("../src/components/video-settings-panel");
 const { defaultConfig, createModelChannel } = await import("../src/stores/use-config-store");
-const { useCanvasStore } = await import("../src/stores/canvas/use-canvas-store");
+const { useCanvasStore, flushCanvasStore, flushPendingCanvasStore } = await import("../src/stores/canvas/use-canvas-store");
+const { acknowledgeSavedBackgroundTasks } = await import("../src/services/api/background-tasks");
 const { CanvasNodeType } = await import("../src/types/canvas");
 
 test("uploadImage materializes independent Blob bytes, verifies persistence, and rejects empty files", async () => {
@@ -216,12 +222,178 @@ test("hydrateCanvasImages falls back to direct getItem and clears transient miss
     expect(nodes[1].metadata).toMatchObject({ content: "", status: "error", errorDetails: MISSING_LOCAL_FILE_ERROR });
 });
 
-test("canvas-node source subscribes useCanvasImageSource to revision changes and self-heals on img error", async () => {
+test("canvas-node source subscribes useCanvasImageSource per key and self-heals on img error", async () => {
     const source = await Bun.file(new URL("../src/components/canvas/canvas-node.tsx", import.meta.url)).text();
-    expect(source).toContain("const sourceRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);");
+    expect(source).toContain("subscribeImageKey(storageKey, listener)");
+    expect(source).toContain("getImageKeyRevision(storageKey)");
+    expect(source).toContain("const sourceRevision = useSyncExternalStore(subscribeKey, getKeySnapshot);");
     expect(source).toContain("wantOriginal, cachedOriginal, sourceRevision]);");
     expect(source).toContain("invalidateImageUrl(primaryStorageKey, primarySource)");
     expect(source).toContain("invalidateImageUrl(image.storageKey, source)");
+});
+
+test("uploadImage skips synchronous thumbnail blocking and subscribeImageKey isolates notifications", async () => {
+    let callsUndefined = 0;
+    const unsubUndefined = subscribeImageKey(undefined, () => { callsUndefined += 1; });
+    expect(getImageKeyRevision(undefined)).toBe(0);
+
+    const keyA = "image:sub-a";
+    const keyB = "image:sub-b";
+    getStoreMap("image_files").set(keyA, new Blob([new Uint8Array([1, 2])], { type: "image/png" }));
+    getStoreMap("image_files").set(keyB, new Blob([new Uint8Array([3, 4])], { type: "image/png" }));
+
+    let callsA = 0;
+    let callsB = 0;
+    const unsubA = subscribeImageKey(keyA, () => { callsA += 1; });
+    const unsubB = subscribeImageKey(keyB, () => { callsB += 1; });
+    const startA = getImageKeyRevision(keyA);
+    const startB = getImageKeyRevision(keyB);
+
+    await resolveImageUrl(keyA);
+    expect(callsA).toBe(1);
+    expect(callsB).toBe(0);
+    expect(getImageKeyRevision(keyA)).toBeGreaterThan(startA);
+    expect(getImageKeyRevision(keyB)).toBe(startB);
+
+    const uploaded = await uploadImage(new File([new Uint8Array([5, 6, 7, 8])], "fast.png", { type: "image/png" }));
+    expect(getStoreMap("image_previews").has(uploaded.storageKey!)).toBe(false);
+    expect(callsB).toBe(0);
+
+    notifyImageSources();
+    expect(callsA).toBe(2);
+    expect(callsB).toBe(1);
+    expect(getImageKeyRevision(keyB)).toBeGreaterThan(startB);
+    expect(callsUndefined).toBe(0);
+
+    unsubUndefined();
+    unsubA();
+    unsubB();
+});
+
+test("useCanvasStore coalesces in-flight writes to latest state and skips idle flushPendingCanvasStore", async () => {
+    useCanvasStore.setState({ projects: [], deletedProjects: [] });
+    await flushPendingCanvasStore();
+
+    const writes: string[] = [];
+    let releaseFirst: (() => void) | null = null;
+    const firstEntered = new Promise<void>((resolve) => {
+        onAppStateSet = async (_key, value) => {
+            writes.push(String(value));
+            if (writes.length === 1) {
+                resolve();
+                await new Promise<void>((done) => {
+                    releaseFirst = done;
+                });
+            }
+        };
+    });
+
+    try {
+        await flushPendingCanvasStore();
+        expect(writes).toHaveLength(0);
+
+        const first = flushCanvasStore();
+        await firstEntered;
+        useCanvasStore.setState({
+            projects: [{
+                id: "latest-proj",
+                title: "最新",
+                createdAt: "2026-12-30T00:00:00Z",
+                updatedAt: "2026-12-30T00:00:00Z",
+                nodes: [],
+                connections: [],
+                chatSessions: [],
+                activeChatId: null,
+                backgroundMode: "lines",
+                showImageInfo: false,
+                viewport: { x: 0, y: 0, k: 1 },
+            }],
+            deletedProjects: [],
+        });
+        const second = flushCanvasStore();
+        releaseFirst?.();
+        await Promise.all([first, second]);
+
+        expect(writes).toHaveLength(2);
+        const persisted = JSON.parse(String(getStoreMap("app_state").get("infinite-canvas:canvas_store")));
+        expect(persisted.state.projects[0]?.id).toBe("latest-proj");
+    } finally {
+        onAppStateSet = null;
+    }
+});
+
+test("acknowledgeSavedBackgroundTasks returns 0 when no pending tasks remain", async () => {
+    getStoreMap("background_tasks").clear();
+    expect(await acknowledgeSavedBackgroundTasks("empty-project", [])).toBe(0);
+});
+
+test("uploadImage with backgroundPersist returns immediately, serves memory bytes to readers, and handles write failure", async () => {
+    const originalFileReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+    Object.defineProperty(globalThis, "FileReader", {
+        configurable: true,
+        value: class {
+            result = "";
+            onload?: () => void;
+            onerror?: () => void;
+            readAsDataURL(blob: Blob) {
+                void blob.arrayBuffer().then((bytes) => {
+                    this.result = `data:${blob.type || "application/octet-stream"};base64,${Buffer.from(bytes).toString("base64")}`;
+                    this.onload?.();
+                });
+            }
+        },
+    });
+    let releaseWrite: (() => void) | null = null;
+    const writeEntered = new Promise<void>((resolve) => {
+        onImageFilesSet = async () => {
+            resolve();
+            await new Promise<void>((done) => {
+                releaseWrite = done;
+            });
+        };
+    });
+
+    try {
+        const file = new File([new Uint8Array([10, 20, 30, 40])], "instant.png", { type: "image/png" });
+        const uploaded = await uploadImage(file, { backgroundPersist: true });
+        const key = uploaded.storageKey!;
+        expect(uploaded.width).toBe(1024);
+        expect(uploaded.height).toBe(768);
+        expect(getStoreMap("image_files").has(key)).toBe(false);
+
+        await writeEntered;
+        expect(getStoreMap("image_files").has(key)).toBe(false);
+        expect((await getImageBlob(key))?.size).toBe(4);
+        expect((await storedImageKeys()).has(key)).toBe(true);
+        expect(await resolveImageUrl(key)).toBe(uploaded.url);
+        expect(await imageToDataUrl({ storageKey: key })).toBe(`data:image/png;base64,${Buffer.from([10, 20, 30, 40]).toString("base64")}`);
+        await cleanupImageFiles([]);
+        expect((await getImageBlob(key))?.size).toBe(4);
+
+        releaseWrite?.();
+        await flushPendingImageWrites();
+        expect(getStoreMap("image_files").has(key)).toBe(true);
+        expect((getStoreMap("image_files").get(key) as Blob).size).toBe(4);
+
+        let failedKey = "";
+        onImageFilesSet = async () => {
+            throw new Error("QuotaExceededError");
+        };
+        const failed = await uploadImage(new File([new Uint8Array([1, 2])], "fail.png", { type: "image/png" }), {
+            backgroundPersist: true,
+            onPersistError: (storageKey) => {
+                failedKey = storageKey;
+            },
+        });
+        await flushPendingImageWrites();
+        expect(failedKey).toBe(failed.storageKey!);
+        expect(cachedImageUrlFor(failed.storageKey)).toBeUndefined();
+    } finally {
+        releaseWrite?.();
+        onImageFilesSet = null;
+        if (originalFileReader) Object.defineProperty(globalThis, "FileReader", originalFileReader);
+        else Reflect.deleteProperty(globalThis, "FileReader");
+    }
 });
 
 test("video nodes and video generation default to 16:9 while keeping image defaults and adaptive edit modes intact", () => {
